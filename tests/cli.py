@@ -93,6 +93,15 @@ class Cli(unittest.TestCase):
                               text=True, timeout=5, env={"VICTOR_PORT": str(self.server.server_port),
                               "HTTP_PROXY": "http://127.0.0.1:1"}, **kwargs)
 
+    def test_closed_output_pipe(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as pipe:
+            result = subprocess.run([self.binary, "--help"], stdout=pipe,
+                                    stderr=subprocess.PIPE, timeout=5)
+        self.assertEqual(result.returncode, 141)
+        self.assertEqual(result.stderr, b"")
+
     def test_stream_frames(self):
         result = self.cli("--stream", "split")
         self.assertEqual(result.stdout, "café!\n", result.stderr)

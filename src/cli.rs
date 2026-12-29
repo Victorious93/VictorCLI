@@ -81,11 +81,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(arg) = args.peek() {
         match arg.as_str() {
             "-h" | "--help" => {
-                println!("{HELP}");
+                writeln!(io::stdout(), "{HELP}")?;
                 return Ok(());
             }
             "--version" => {
-                println!("victor {}", env!("CARGO_PKG_VERSION"));
+                writeln!(io::stdout(), "victor {}", env!("CARGO_PKG_VERSION"))?;
                 return Ok(());
             }
             "--model" => {
@@ -118,7 +118,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err("No eligible local models installed.".into());
         }
         for m in models {
-            println!("{}", clean(&m))
+            writeln!(io::stdout(), "{}", clean(&m))?
         }
         return Ok(());
     }
@@ -175,7 +175,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             clean(&plan.preview)
         );
         if preview {
-            println!("{}", clean(&plan.prompt));
+            writeln!(io::stdout(), "{}", clean(&plan.prompt))?;
             return Ok(());
         }
         if !yes {
@@ -247,6 +247,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 pub fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
+        Err(e)
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe) =>
+        {
+            ExitCode::from(141)
+        }
         Err(e) => {
             eprintln!("victor: {}", clean(&e.to_string()));
             if e.downcast_ref::<io::Error>()
