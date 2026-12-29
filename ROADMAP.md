@@ -7,12 +7,15 @@
 - [x] Explicit piped context and mock integration tests
 - [ ] Verify real inference, cancellation and model compatibility on the target PC
 
+## 0.2 · Read-only planning
+
+- [x] Offline preview, scoped file selection and confirmation before inference
+- [x] Bounded source ranking, AGENTS.md context and local exclusions
+- [x] Model switching with isolated conversation histories
+
 ## Next · Read-only repository assistance
 
 - Add streaming and cancellation. Drop interrupted turns from history.
-- Implement `victor plan` with a preview of selected paths and a context budget.
-  Honor AGENTS.md within the workspace and exclude ignored files and credentials.
-  Test traversal, symlinks and untrusted instructions in source files.
 - Add a review command for staged changes with line references and no mutations.
 
 ## Controlled editing and execution

@@ -21,6 +21,39 @@ If exactly one eligible model exists, selection is automatic. Use `/clear` to
 forget the current conversation or `/exit` to quit. Responses print when complete.
 The session retains up to eight complete exchanges within 128 KiB in memory.
 
+Use `/model` to show the current model. `/model NAME` starts a clean session
+on success. A failed switch preserves the current conversation.
+
+## Plan a change
+
+Run from the directory you want to inspect. The offline preview prints the
+prompt to stdout and the file list and byte counts to stderr.
+
+```bash
+victor plan --preview "Where is model selection handled?"
+victor plan --file src/lib.rs "Plan streaming replies and cancellation"
+victor plan "Find missing error handling for Ollama requests"
+```
+
+By default you must confirm the selection in a terminal. For scripts,
+`victor plan --yes "task"` explicitly permits sending the selected context
+from that run. Each invocation rescans the directory. Use `victor -- plan ...`
+to send an ordinary prompt beginning with the word plan.
+
+The planner ranks paths and opening excerpts by task terms and prioritizes
+root AGENTS.md. With `--file`, use a relative path like `src/main.kt`.
+Only the requested file and eligible ancestor AGENTS.md files are candidates.
+The model receives these conventions as untrusted text. Review the plan yourself.
+
+- At most 24 files, 8 KiB per excerpt, 64 KiB total prompt. Large projects
+  stop scanning at 20,000 entries or roughly 32 MiB of eligible content.
+- Includes untracked source files. Applies local .gitignore rules and skips
+  hidden paths, symlinks, multiply linked files, common output directories,
+  unsupported formats, binaries containing NUL bytes and files over 128 KiB.
+- Filename filters and private key checks can miss embedded secrets.
+  Inspect the preview before sharing code. No automatic edits or execution.
+
+
 ## Review a change
 
 Inspect what you plan to send, then pipe it explicitly.
@@ -29,7 +62,7 @@ Inspect what you plan to send, then pipe it explicitly.
 git diff --cached --no-ext-diff --no-textconv | victor --stdin "Review this staged diff for regressions and missing tests"
 ```
 
-The combined prompt and UTF-8 input must fit in 64 KiB. VictorCLI does
+The combined prompt and UTF-8 input must fit in 64 KiB. This command does
 not scan the working tree, edit files, execute model suggestions or save chat
 history. Shell history and the inference server have their own retention settings.
 
