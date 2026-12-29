@@ -93,6 +93,15 @@ class Cli(unittest.TestCase):
                               text=True, timeout=5, env={"VICTOR_PORT": str(self.server.server_port),
                               "HTTP_PROXY": "http://127.0.0.1:1"}, **kwargs)
 
+    def test_closed_output_pipe(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as pipe:
+            result = subprocess.run([self.binary, "--help"], stdout=pipe,
+                                    stderr=subprocess.PIPE, timeout=5)
+        self.assertEqual(result.returncode, 141)
+        self.assertEqual(result.stderr, b"")
+
     def test_stream_frames(self):
         result = self.cli("--stream", "split")
         self.assertEqual(result.stdout, "café!\n", result.stderr)
@@ -269,6 +278,88 @@ class Cli(unittest.TestCase):
         self.assertIn('"truncated":true', prompt)
         self.assertLessEqual(len(prompt.encode()), 65536)
         self.assertFalse((root / "BAD").exists())
+
+    def git(self, root, *args):
+        return subprocess.check_output(["git", "-c", "user.name=Test",
+                                        "-c", "user.email=test@example.org", *args], cwd=root)
+
+    def repo(self):
+        root = self.workspace()
+        self.git(root, "init", "-q", "-b", "main")
+        self.git(root, "add", "src/main.kt")
+        self.git(root, "commit", "-qm", "initial")
+        return root
+
+    def test_review_staged_snapshot(self):
+        root = self.repo()
+        source = root / "src/main.kt"
+        source.write_text("staged first\nstaged second\n")
+        self.git(root, "add", "src/main.kt")
+        source.write_text("unstaged only")
+        index = root / ".git/index"
+        before = index.read_bytes()
+        result = self.cli("review", "--staged", "--preview", cwd=root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("old 1 -fun main()", result.stdout)
+        self.assertIn("new 2 +staged second", result.stdout)
+        self.assertNotIn("unstaged only", result.stdout)
+        self.assertEqual(self.server.gets, 0)
+        self.assertNotEqual(self.cli("review", input="yes\n", cwd=root).returncode, 0)
+        self.assertEqual(self.server.gets, 0)
+        sent = self.cli("review", "--yes", cwd=root)
+        self.assertEqual(sent.stdout, "ok\n", sent.stderr)
+        self.assertEqual(self.server.calls[0]["messages"][0]["content"], result.stdout[:-1])
+        self.assertEqual(index.read_bytes(), before)
+        self.assertEqual(source.read_text(), "unstaged only")
+
+    def test_review_exclusions_and_literal_path(self):
+        root = self.repo()
+        for name in ["a b.rs", "b.rs", "secret.kt", ".env", "key.py", "image.rs"]:
+            (root / name).write_text({"a b.rs": "included", "b.rs": "other",
+                "key.py": "-----BEGIN PRIVATE KEY-----", "image.rs": "hidden\0binary"
+                }.get(name, "excluded"))
+        (root / "link.rs").symlink_to("secret.kt")
+        self.git(root, "add", ".")
+        result = self.cli("review", "--preview", cwd=root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for text in ["excluded", "PRIVATE KEY", "hidden", "link.rs", "secret.kt"]:
+            self.assertNotIn(text, result.stdout.split("Patches: ")[1])
+        result = self.cli("review", "--file", "a b.rs", "--preview", cwd=root)
+        self.assertIn("included", result.stdout)
+        self.assertNotIn("other", result.stdout)
+        for path in ["*.rs", "../file.rs", "link.rs", "secret.kt"]:
+            self.assertNotEqual(self.cli("review", "--file", path, "--yes", cwd=root).returncode, 0)
+        self.assertEqual(self.server.gets, 0)
+
+    def test_review_last_commit_and_merge(self):
+        root = self.repo()
+        def preview():
+            result = self.cli("review", "--last-commit", "--preview", cwd=root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+        self.assertIn("fun main()", preview())
+        for branch, name in [("side", "addition.rs"), ("main", "base.rs")]:
+            if branch == "side":
+                self.git(root, "branch", branch)
+            self.git(root, "checkout", "-q", branch)
+            (root / name).write_text(name)
+            self.git(root, "add", name)
+            self.git(root, "commit", "-qm", "change")
+        self.git(root, "merge", "-q", "--no-edit", "side")
+        merged = preview()
+        self.assertIn("addition.rs", merged)
+        self.assertNotIn("base.rs", merged)
+        self.assertEqual(self.server.gets, 0)
+
+    def test_review_limits(self):
+        root = self.repo()
+        self.assertNotEqual(self.cli("review", "--yes", cwd=root).returncode, 0)
+        (root / "big.kt").write_text("abc\n"*16000)
+        self.git(root, "add", "big.kt")
+        self.assertIn("budget", self.cli("review", "--yes", cwd=root).stderr)
+        self.assertNotEqual(self.cli("review", "--last-commit", "--staged",
+                                     "--yes", cwd=root).returncode, 0)
+        self.assertEqual(self.server.gets, 0)
 
     def test_model_switch(self):
         self.server.models.append({"name": "second"})
