@@ -73,6 +73,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Cli(unittest.TestCase):
+    binary = Path("target/debug/victor").resolve()
+
     def setUp(self):
         self.server = HTTPServer(("127.0.0.1", 0), Handler)
         self.server.models = [{"name": "test:latest"}, {"name": "big:cloud"},
@@ -87,7 +89,7 @@ class Cli(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
 
     def cli(self, *args, **kwargs):
-        return subprocess.run([str(Path("target/debug/victor").resolve()), *args], capture_output=True,
+        return subprocess.run([self.binary, *args], capture_output=True,
                               text=True, timeout=5, env={"VICTOR_PORT": str(self.server.server_port),
                               "HTTP_PROXY": "http://127.0.0.1:1"}, **kwargs)
 
@@ -100,7 +102,7 @@ class Cli(unittest.TestCase):
         self.assertFalse(self.server.calls[-1]["stream"])
 
     def test_cancel_buffered_command(self):
-        proc = subprocess.Popen(["target/debug/victor", "--no-stream", "silent"],
+        proc = subprocess.Popen([self.binary, "--no-stream", "silent"],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env={"VICTOR_PORT": str(self.server.server_port)})
         try:
@@ -127,7 +129,7 @@ class Cli(unittest.TestCase):
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        proc = subprocess.Popen(["target/debug/victor"], stdin=slave, stdout=subprocess.PIPE,
+        proc = subprocess.Popen([self.binary], stdin=slave, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, env={"VICTOR_PORT": str(self.server.server_port)})
         try:
             os.write(master, f"first\n{task}\n".encode())
@@ -278,6 +280,10 @@ class Cli(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([c["model"] for c in self.server.calls], ["test:latest", "second"])
         self.assertEqual(len(self.server.calls[-1]["messages"]), 1)
+
+
+class ShortCommand(Cli):
+    binary = Path("target/debug/vl").resolve()
 
 
 if __name__ == "__main__":

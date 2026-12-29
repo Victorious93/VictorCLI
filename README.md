@@ -1,7 +1,8 @@
 # VictorCLI
 
-A terminal coding assistant by Victorious. The `victor` binary uses the
-`victor_core` Rust library for Ollama model discovery and chat.
+A terminal coding assistant by Victorious. One installation provides both **`victor`** and
+**`vl`**. They share the same commands, options and environment variables.
+Use either name anywhere in the examples. No shell alias is required.
 
 ## Start on Linux
 
@@ -10,7 +11,7 @@ local chat model installed. From the repository root run
 
 ```bash
 cargo install --locked --path .
-victor models list
+vl models list
 victor --model qwen3:8b "Explain Rust ownership in three lines"
 export VICTOR_MODEL=qwen3:8b
 victor
