@@ -13,9 +13,14 @@
 - [x] Bounded source ranking, AGENTS.md context and local exclusions
 - [x] Model switching with isolated conversation histories
 
+## 0.3 · Streaming and cancellation
+
+- [x] Incremental Ollama replies and buffered output for scripts
+- [x] Interrupt pending or streaming replies without losing earlier chat turns
+- [x] Exercise cancellation, truncated streams and server errors on Linux
+
 ## Next · Read-only repository assistance
 
-- Add streaming and cancellation. Drop interrupted turns from history.
 - Add a review command for staged changes with line references and no mutations.
 
 ## Controlled editing and execution

@@ -2,6 +2,8 @@
 import json
 import os
 import pty
+import signal
+import select
 import subprocess
 import threading
 import unittest
@@ -36,16 +38,50 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(404)
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.calls.append(data)
+        task = data["messages"][-1]["content"]
+        if data["stream"] or task == "silent":
+            def frame(text, done=False, role="assistant"):
+                return (json.dumps({"done": done, "message": {"role": role, "content": text}},
+                                   ensure_ascii=False) + "\n").encode()
+            if task != "silent":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.end_headers()
+            if task in ("pause", "silent"):
+                if task == "pause":
+                    self.wfile.write(frame("partial"))
+                    self.wfile.flush()
+                self.server.waiting.set()
+                self.server.resume.wait(8)
+                return
+            if task == "split":
+                payload = frame("café") + frame("!", True)
+                split = payload.index(b"\xc3") + 1
+                self.wfile.write(payload[:split])
+                self.wfile.write(payload[split:])
+            elif task == "bad":
+                self.wfile.write(frame("part") + b'{"error":"model failed"}\n')
+            elif task == "wrong-role":
+                self.wfile.write(frame("unexpected", True, "user"))
+            elif task in ("broken", "fail"):
+                self.wfile.write(frame("partial" if task == "broken" else ""))
+            else:
+                self.wfile.write(frame("o") + frame("k") + frame("", True))
+            return
         ok = data["messages"][-1]["content"] != "fail"
         self.reply({"done": ok, "message": {"role": "assistant", "content": "ok"}})
 
 
 class Cli(unittest.TestCase):
+    binary = Path("target/debug/victor").resolve()
+
     def setUp(self):
         self.server = HTTPServer(("127.0.0.1", 0), Handler)
         self.server.models = [{"name": "test:latest"}, {"name": "big:cloud"},
                               {"name": "alias", "remote_host": "https://example.org"}]
         self.server.calls = []
+        self.server.waiting = threading.Event()
+        self.server.resume = threading.Event()
         self.server.gets = 0
         self.server.redirect = False
         threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
@@ -53,9 +89,84 @@ class Cli(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
 
     def cli(self, *args, **kwargs):
-        return subprocess.run([str(Path("target/debug/victor").resolve()), *args], capture_output=True,
+        return subprocess.run([self.binary, *args], capture_output=True,
                               text=True, timeout=5, env={"VICTOR_PORT": str(self.server.server_port),
                               "HTTP_PROXY": "http://127.0.0.1:1"}, **kwargs)
+
+    def test_stream_frames(self):
+        result = self.cli("--stream", "split")
+        self.assertEqual(result.stdout, "café!\n", result.stderr)
+        self.assertTrue(self.server.calls[-1]["stream"])
+        result = self.cli("--no-stream", "plain")
+        self.assertEqual(result.stdout, "ok\n")
+        self.assertFalse(self.server.calls[-1]["stream"])
+
+    def test_cancel_buffered_command(self):
+        proc = subprocess.Popen([self.binary, "--no-stream", "silent"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                env={"VICTOR_PORT": str(self.server.server_port)})
+        try:
+            self.assertTrue(self.server.waiting.wait(5))
+            proc.send_signal(signal.SIGINT)
+            out, err = proc.communicate(timeout=2)
+            self.assertEqual(proc.returncode, 130)
+            self.assertEqual(out, b"")
+            self.assertIn(b"Cancelled", err)
+        finally:
+            self.server.resume.set()
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+
+    def test_stream_errors(self):
+        for task, error in [("broken", "Incomplete"), ("bad", "model failed"),
+                            ("wrong-role", "Unexpected Ollama role")]:
+            result = self.cli("--stream", task)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(error, result.stderr)
+
+    def check_interrupt(self, task):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        proc = subprocess.Popen([self.binary], stdin=slave, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env={"VICTOR_PORT": str(self.server.server_port)})
+        try:
+            os.write(master, f"first\n{task}\n".encode())
+            self.assertTrue(self.server.waiting.wait(5))
+            if task == "pause":
+                received = b""
+                while not received.endswith(b"partial"):
+                    self.assertTrue(select.select([proc.stdout], [], [], 2)[0])
+                    chunk = os.read(proc.stdout.fileno(), 100)
+                    self.assertTrue(chunk)
+                    received += chunk
+                self.assertEqual(received, b"ok\npartial")
+            proc.send_signal(signal.SIGINT)
+            err = b""
+            while b"Cancelled" not in err:
+                self.assertTrue(select.select([proc.stderr], [], [], 2)[0], err)
+                chunk = os.read(proc.stderr.fileno(), 1024)
+                self.assertTrue(chunk, err)
+                err += chunk
+            self.server.resume.set()
+            os.write(master, b"after\n/exit\n")
+            out, err = proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 0, err)
+            self.assertTrue(out.endswith(b"ok\n"))
+            self.assertEqual([m["content"] for m in self.server.calls[-1]["messages"]],
+                             ["first", "ok", "after"])
+        finally:
+            self.server.resume.set()
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+
+    def test_cancel_while_streaming(self):
+        self.check_interrupt("pause")
+
+    def test_cancel_before_headers(self):
+        self.check_interrupt("silent")
 
     def test_models(self):
         self.assertEqual(self.cli("models", "list").stdout, "test:latest\n")
@@ -169,6 +280,10 @@ class Cli(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([c["model"] for c in self.server.calls], ["test:latest", "second"])
         self.assertEqual(len(self.server.calls[-1]["messages"]), 1)
+
+
+class ShortCommand(Cli):
+    binary = Path("target/debug/vl").resolve()
 
 
 if __name__ == "__main__":
