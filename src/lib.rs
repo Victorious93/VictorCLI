@@ -1,4 +1,5 @@
 //! Loopback-only Ollama client and in-memory conversations.
+pub mod plan;
 use serde::{Deserialize, Serialize};
 use std::{error::Error, time::Duration};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
