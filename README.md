@@ -76,17 +76,36 @@ The model receives these conventions as untrusted text. Review the plan yourself
   Inspect the preview before sharing code. No automatic edits or execution.
 
 
-## Review a change
+## Review a Git change
 
-Inspect what you plan to send, then pipe it explicitly.
+Run from a trusted Git checkout. The default review reads the staged snapshot,
+including staged deletions. It excludes unstaged edits and untracked files.
 
 ```bash
-git diff --cached --no-ext-diff --no-textconv | victor --stdin "Review this staged diff for regressions and missing tests"
+vl review --preview
+victor review --staged "Look for regressions in cancellation"
+vl review --last-commit --preview
+vl review --file src/lib.rs "Check failure handling"
 ```
 
-The combined prompt and UTF-8 input must fit in 64 KiB. This command does
-not scan the working tree, edit files, execute model suggestions or save chat
-history. Shell history and the inference server have their own retention settings.
+- `--preview` prints the prompt without contacting Ollama. Inspect it for
+  sensitive text, including deleted lines. A normal review asks for confirmation.
+  In scripts, `vl review --yes` sends the current snapshot without prompting.
+  Each invocation reads Git again.
+- `--last-commit` compares HEAD with its first parent, including merge commits.
+  A root commit is compared with an empty tree. Requires Git with
+  `--diff-merges=first-parent` support.
+- Reviews cover the repository unless you pass `--file` with one literal path
+  relative to your current directory. Changed lines include old or new line
+  numbers for checking the model's findings. Renames appear as delete/add.
+- Only eligible UTF-8 source patches are included. Binary patches, symlinks,
+  submodules, mode-only changes and known sensitive paths are excluded. Git
+  can track ignored files. Inspect previews even for tracked code.
+- A Git result over 4 MiB or serialized patch list over 60,000 bytes fails
+  before inference. Narrow large reviews with `--file`.
+- Use `victor -- review ...` for an ordinary chat prompt starting with review.
+  You can still send arbitrary text with `victor --stdin "Review this diff"`.
+  Piped text bypasses source filters and must fit with the prompt in 64 KiB.
 
 ## Privacy
 

@@ -19,9 +19,16 @@
 - [x] Interrupt pending or streaming replies without losing earlier chat turns
 - [x] Exercise cancellation, truncated streams and server errors on Linux
 
-## Next · Read-only repository assistance
+## 0.4 · Git review
 
-- Add a review command for staged changes with line references and no mutations.
+- [x] Review staged changes and the latest commit using both command names
+- [x] Preview numbered patches offline, filter by path and confirm before inference
+- [x] Test first-parent merges, staged isolation and index preservation
+
+## Next · Repository navigation
+
+- Add local source search with path and line references.
+- Summarize branch status, staged changes and unstaged changes without inference.
 
 ## Controlled editing and execution
 

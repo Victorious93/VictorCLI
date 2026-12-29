@@ -17,7 +17,7 @@ pub struct Plan {
     pub prompt: String,
 }
 
-fn allowed(path: &Path) -> bool {
+pub(crate) fn allowed(path: &Path) -> bool {
     if path.iter().any(|p| p.as_encoded_bytes().starts_with(b".")) {
         return false;
     }

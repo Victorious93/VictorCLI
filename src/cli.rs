@@ -59,6 +59,7 @@ impl Interrupt {
 const HELP: &str = "VictorCLI by Victorious
 Use victor or vl for any command.
   victor models list
+  victor [--model NAME] review [--staged | --last-commit] [--file PATH] [--preview | --yes] [TASK]
   victor [--model NAME] plan [--preview | --yes] [--file PATH] TASK
   victor [--model NAME] [chat | PROMPT]
   victor [--model NAME] --stdin PROMPT
@@ -122,7 +123,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let mut prompt = words.join(" ");
-    if !literal && !pipe && words.first().is_some_and(|s| s == "plan") {
+    let command = words.first().map(String::as_str);
+    if !literal && !pipe && matches!(command, Some("plan" | "review")) {
+        use victor_core::review::{self, Source};
+        let review = command == Some("review");
+        let mut source = None;
         let mut preview = false;
         let mut yes = false;
         let mut focus = None;
@@ -130,6 +135,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         while let Some(&arg) = args.peek() {
             match arg {
                 "--preview" => preview = true,
+                "--staged" | "--last-commit" if review => {
+                    if source.is_some() {
+                        return Err("Choose one Git snapshot".into());
+                    }
+                    source = Some(if arg == "--staged" {
+                        Source::Staged
+                    } else {
+                        Source::LastCommit
+                    });
+                }
                 "--yes" => yes = true,
                 "--file" => {
                     args.next();
@@ -140,7 +155,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     args.next();
                     break;
                 }
-                a if a.starts_with('-') => return Err("Unknown plan option".into()),
+                a if a.starts_with('-') => return Err("Unknown context option".into()),
                 _ => break,
             }
             args.next();
@@ -148,7 +163,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if preview && yes {
             return Err("Choose --preview or --yes".into());
         }
-        let plan = victor_core::plan::build(&args.collect::<Vec<_>>().join(" "), focus)?;
+        let task = args.collect::<Vec<_>>().join(" ");
+        let plan = if review {
+            review::build(source.unwrap_or(Source::Staged), focus, &task)?
+        } else {
+            victor_core::plan::build(&task, focus)?
+        };
         eprintln!(
             "Selected context ({} prompt bytes)\n{}",
             plan.prompt.len(),
