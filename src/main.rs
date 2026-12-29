@@ -1,15 +1,68 @@
+use signal_hook::{consts::SIGINT, flag};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{
     env,
     io::{self, IsTerminal, Read, Write},
     process::ExitCode,
 };
 use victor_core::Ollama;
+
+struct Interrupt {
+    idle: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+}
+impl Interrupt {
+    fn install() -> io::Result<Self> {
+        let idle = Arc::new(AtomicBool::new(true));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        flag::register_conditional_shutdown(SIGINT, 130, idle.clone())?;
+        flag::register(SIGINT, cancelled.clone())?;
+        Ok(Self { idle, cancelled })
+    }
+    fn reply(
+        &self,
+        session: &mut victor_core::Session<'_>,
+        prompt: &str,
+        stream: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.cancelled.store(false, Ordering::SeqCst);
+        let mut out = io::stdout().lock();
+        let mut printed = false;
+        self.idle.store(false, Ordering::SeqCst);
+        let result = session.respond(
+            prompt,
+            stream,
+            || self.cancelled.load(Ordering::SeqCst),
+            |part| {
+                if stream {
+                    printed = true;
+                    write!(out, "{}", clean(part))?;
+                    out.flush()?;
+                }
+                Ok(())
+            },
+        );
+        self.idle.store(true, Ordering::SeqCst);
+        if printed {
+            writeln!(out)?;
+        }
+        let answer = result?;
+        if !stream {
+            writeln!(out, "{}", clean(&answer))?;
+        }
+        Ok(())
+    }
+}
 const HELP: &str = "VictorCLI by Victorious
   victor models list
   victor [--model NAME] plan [--preview | --yes] [--file PATH] TASK
   victor [--model NAME] [chat | PROMPT]
   victor [--model NAME] --stdin PROMPT
 
+Use --stream or --no-stream before the command. Ctrl-C cancels a reply.
 Select a model with --model or VICTOR_MODEL. Set VICTOR_PORT for a custom
 loopback port (default 11434). In chat use /model NAME, /clear or /exit.";
 fn clean(s: &str) -> String {
@@ -20,6 +73,7 @@ fn clean(s: &str) -> String {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1).peekable();
     let mut model = env::var("VICTOR_MODEL").ok();
+    let mut stream = None;
     let mut literal = false;
     let mut pipe = false;
     while let Some(arg) = args.peek() {
@@ -36,6 +90,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 args.next();
                 model = Some(args.next().ok_or("Missing model name")?)
             }
+            "--stream" | "--no-stream" => stream = Some(args.next().unwrap() == "--stream"),
             "--stdin" => {
                 pipe = true;
                 args.next();
@@ -131,9 +186,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Interactive chat needs a terminal. Use --stdin PROMPT for piped text.".into());
     }
     let mut session = client.session(model.as_deref())?;
+    let interrupt = Interrupt::install()?;
     if pipe || (!words.is_empty() && words != ["chat"]) {
-        println!("{}", clean(&session.ask(&prompt)?));
-        return Ok(());
+        return interrupt.reply(
+            &mut session,
+            &prompt,
+            stream.unwrap_or_else(|| io::stdout().is_terminal()),
+        );
     }
     eprintln!("VictorCLI · {} · /clear · /exit", clean(session.model()));
     loop {
@@ -155,10 +214,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Err(e) => eprintln!("{}", clean(&e.to_string())),
             },
             "" => continue,
-            s => match session.ask(s) {
-                Ok(a) => println!("{}", clean(&a)),
-                Err(e) => eprintln!("{}", clean(&e.to_string())),
-            },
+            s => {
+                if let Err(e) = interrupt.reply(&mut session, s, stream.unwrap_or(true)) {
+                    eprintln!("{}", clean(&e.to_string()));
+                }
+            }
         }
     }
     Ok(())
@@ -168,7 +228,13 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("victor: {}", clean(&e.to_string()));
-            ExitCode::FAILURE
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|err| err.kind() == io::ErrorKind::Interrupted)
+            {
+                ExitCode::from(130)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

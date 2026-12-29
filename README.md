@@ -18,11 +18,32 @@ victor
 
 Replace `qwen3:8b` with a name from the list. The flag overrides the environment.
 If exactly one eligible model exists, selection is automatic. Use `/clear` to
-forget the current conversation or `/exit` to quit. Responses print when complete.
+forget the current conversation or `/exit` to quit.
 The session retains up to eight complete exchanges within 128 KiB in memory.
 
 Use `/model` to show the current model. `/model NAME` starts a clean session
 on success. A failed switch preserves the current conversation.
+
+## Stream and cancel replies
+
+Chat streams by default. One-shot prompts, planning and stdin requests stream
+when stdout is a terminal. Redirected one-shot output stays buffered so scripts
+receive a complete response or a nonzero exit status. Override before the command.
+
+```bash
+victor --stream "Explain Kotlin coroutines"
+victor --no-stream chat
+victor --stream plan --file src/lib.rs "Review error handling"
+```
+
+Press **Ctrl+C** during generation to cancel the current request. Chat returns
+to the prompt with previous completed turns intact. A cancelled one-shot command
+exits with status 130. Already streamed text remains visible. Ctrl+C while idle
+exits the CLI. Cancellation closes the client connection. Server-side cleanup
+depends on the inference server.
+
+The client accepts up to 1 MiB of answer text, 2 MiB per JSON frame and 16 MiB
+of response data. Interrupted, malformed and incomplete turns stay out of history.
 
 ## Plan a change
 
