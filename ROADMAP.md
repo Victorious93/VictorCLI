@@ -46,7 +46,7 @@
 
 - [x] 0.6 · Preview and approve one exact replacement, checkpoint local content and undo offline.
 - [x] 0.7 · Preview edits across 2–8 existing files, approve a subset and undo by group.
-- [ ] Support new files with explicit approval and collision-safe creation.
+- [x] 0.9.1 · Create source files and optional parents with preview, explicit approval, no overwrite and guarded undo.
 - Separate read, edit, execution and network permissions. Require explicit grants.
 - [x] 0.8 · Detect Cargo, Gradle wrapper and Python tasks. Require explicit terminal approval for execution.
 - [x] 0.8 · Add process-group cancellation, timeouts and optional local result metadata.

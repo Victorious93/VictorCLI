@@ -25,6 +25,34 @@ The session retains up to eight complete exchanges within 128 KiB in memory.
 Use `/model` to show the current model. `/model NAME` starts a clean session
 on success. A failed switch preserves the current conversation.
 
+## Create a source file
+
+Choose the destination yourself. By default, VictorCLI previews the complete
+file as escaped lines without writing anything. With `--apply`, a new proposal
+is generated and shown for review. Type **APPLY** to confirm that exact text.
+
+```bash
+vl create --parents src/ui/Status.kt "Write a Kotlin status data class"
+victor create --apply --parents src/ui/Status.kt "Write a Kotlin status data class"
+printf '%s\\n' 'fn main() {}' | vl create --apply --stdin src/example.rs
+```
+
+Generation sends the requested path and instruction to your configured Ollama
+server. Use `create --stdin` for exact local UTF-8 input without inference.
+Piped input cannot provide approval. Confirmation uses the controlling terminal.
+
+- Missing directories require `--parents`. New directories use mode 0700 and
+  files use 0600. Creation requires a filesystem supporting hard links and
+  Unix permissions. Use private app storage in Termux.
+- Existing destinations, linked parents, hidden or sensitive paths, common
+  output directories and paths excluded by local .gitignore files are rejected.
+  The text limit is 60,000 bytes.
+- Use `vl checkpoints` to find the creation ID beginning with **c**.
+  `vl undo ID` previews removal. `vl undo --apply ID` removes only the unchanged
+  created file after confirmation. Parent directories and the unencrypted
+  creation checkpoint remain. There is no automatic redo for file removal.
+  Avoid concurrent modifications during undo.
+
 ## Edit a single source file
 
 From a trusted project directory, name one existing file and describe one change.

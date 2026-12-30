@@ -65,6 +65,8 @@ Use victor or vl for any command.
   victor diagnose < build.log
   victor fix [--file PATH] [--build] [--attempts 1..3] [--system SYSTEM] [--timeout SECONDS] [--run] [--record]
   victor build | test [--system cargo|gradle|python] [--run] [--timeout SECONDS] [--record]
+  victor create [--apply] [--parents] FILE TASK
+  victor create [--apply] [--parents] --stdin FILE
   victor edit [--apply] FILE TASK
   victor edit [--apply] --files FILE FILE ... -- TASK
   victor checkpoints
@@ -207,6 +209,89 @@ fn project_task(
     })?;
     Ok(ExitCode::from(code))
 }
+fn creation(words: &[String], model: Option<&str>) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    use victor_core::edit::create::Creation;
+    let undo = words[0] == "undo";
+    let (mut apply, mut parents, mut stdin) = (false, false, false);
+    let mut args = words[1..].iter().map(String::as_str).peekable();
+    while let Some(&s) = args.peek() {
+        match s {
+            "--apply" => apply = true,
+            "--parents" if !undo => parents = true,
+            "--stdin" if !undo => stdin = true,
+            "--" => {
+                args.next();
+                break;
+            }
+            flag if flag.starts_with('-') => return Err("Unknown creation option.".into()),
+            _ => break,
+        }
+        args.next();
+    }
+    if apply && (!io::stderr().is_terminal() || (!stdin && !io::stdin().is_terminal())) {
+        return Err("A visible terminal is required for confirmation.".into());
+    }
+    let name = args.next().ok_or("Missing filename or checkpoint ID.")?;
+    let item = if undo {
+        if args.next().is_some() {
+            return Err("Use undo [--apply] ID.".into());
+        }
+        Creation::undo(name)?
+    } else {
+        let mut item = Creation::prepare(name, parents)?;
+        if stdin {
+            if args.next().is_some() {
+                return Err("Supply input with --stdin or a generation task, not both.".into());
+            }
+            let mut body = String::new();
+            io::stdin().take(60001).read_to_string(&mut body)?;
+            item.set_text(body)?;
+        } else {
+            let task = args.collect::<Vec<_>>().join(" ");
+            if task.trim().is_empty() || task.len() > 4096 {
+                return Err("Supply a creation task of 1–4096 bytes.".into());
+            }
+            let client = Ollama::new(
+                env::var("VICTOR_PORT")
+                    .unwrap_or_else(|_| "11434".into())
+                    .parse()?,
+            );
+            let prompt = format!(
+                "Create a new source file. Return only a JSON object with one string field named content containing the complete plain file text. No Markdown fences or path fields.\nFile: {name:?}\nTask: {task}"
+            );
+            item.propose(&client.session(model)?.ask(&prompt)?)?;
+        }
+        item
+    };
+    if !apply {
+        write!(io::stdout(), "{}", item.preview())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut tty = if stdin {
+        Some(io::BufReader::new(std::fs::File::open("/dev/tty")?))
+    } else {
+        None
+    };
+    let mut err = io::stderr().lock();
+    write!(err, "{}Type APPLY to confirm: ", item.preview())?;
+    err.flush()?;
+    let mut response = String::new();
+    if let Some(reader) = tty.as_mut() {
+        io::BufRead::read_line(reader, &mut response)?;
+    } else {
+        io::stdin().read_line(&mut response)?;
+    }
+    if response.trim() != "APPLY" {
+        writeln!(err, "Cancelled.")?;
+    } else if undo {
+        item.remove()?;
+        writeln!(err, "Removed file. Parent directories retained.")?;
+    } else {
+        let id = item.apply()?;
+        writeln!(err, "Created. Undo with vl undo --apply {id}")?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
 fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1).peekable();
     let mut model = env::var("VICTOR_MODEL").ok();
@@ -242,6 +327,14 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
     }
     let words: Vec<_> = args.collect();
+    if !literal
+        && !pipe
+        && (words.first().is_some_and(|s| s == "create")
+            || (words.first().is_some_and(|s| s == "undo")
+                && words.last().is_some_and(|s| s.starts_with('c'))))
+    {
+        return creation(&words, model.as_deref());
+    }
     if !literal && !pipe && words == ["diagnose"] {
         if io::stdin().is_terminal() {
             return Err("Pipe a log to vl diagnose.".into());

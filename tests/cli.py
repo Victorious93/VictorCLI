@@ -42,6 +42,13 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.calls.append(data)
         task = data["messages"][-1]["content"]
+        if task.startswith("Create a new source file."):
+            item = {"content": "fun hello() = Unit\n"}
+            if task.endswith("extra"):
+                item["path"] = "ignored.kt"
+            self.reply({"done": True, "message": {"role": "assistant",
+                                                  "content": json.dumps(item)}})
+            return
         if task.startswith("Return only a JSON object"):
             edit = {"old": "main()", "new": "start()"}
             if "Try a different fix" in task and "REPEAT" not in task:
@@ -527,6 +534,67 @@ class Cli(unittest.TestCase):
         self.assertEqual([p.read_bytes() for p in (a, b)], initial)
         self.assertEqual(len(list(state.rglob("*.edit"))), 1)
         self.assertFalse(list(root.rglob(".victor-*.tmp")))
+
+    def test_create_preview_offline(self):
+        root = self.workspace()
+        result = self.cli("create", "--parents", "--stdin", "foo/new.rs",
+                          input="fn main() {}\n", cwd=root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("fn main()", result.stdout)
+        self.assertFalse((root/"foo").exists())
+        self.assertEqual(self.server.gets, 0)
+
+    def test_create_and_undo(self):
+        root, state = self.workspace(), self.workspace()
+        args = ["create", "--apply", "--parents", "src/lib/new.kt", "hello"]
+        target = root/"src/lib/new.kt"
+        self.assertEqual(self.approve(root, state, *args, answer=b"no"), 0)
+        self.assertFalse(target.parent.exists())
+        self.assertEqual(self.approve(root, state, *args), 0)
+        self.assertEqual(target.read_text(), "fun hello() = Unit\n")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        key = self.cli("checkpoints", state=state, cwd=root).stdout.strip()
+        self.assertRegex(key, "^c[0-9]+$")
+        self.assertIn("Remove file", self.cli("undo", key, state=state, cwd=root).stdout)
+        (target.parent/"sibling.kt").write_text("keep")
+        self.assertEqual(self.approve(root, state, "undo", "--apply", key), 0)
+        self.assertFalse(target.exists())
+        self.assertEqual((target.parent/"sibling.kt").read_text(), "keep")
+
+    def test_create_no_overwrite(self):
+        root, state = self.workspace(), self.workspace()
+        target = root/"new.kt"
+        result = self.approve(root, state, "create", "--apply", "new.kt", "hello",
+                              before=lambda: target.write_text("from another process"))
+        self.assertNotEqual(result, 0)
+        self.assertEqual(target.read_text(), "from another process")
+        self.assertFalse(list(state.rglob("*.edit")))
+
+    def test_create_modified(self):
+        root, state = self.workspace(), self.workspace()
+        self.assertEqual(self.approve(root, state, "create", "--apply", "new.kt", "hello"), 0)
+        key = self.cli("checkpoints", state=state, cwd=root).stdout.strip()
+        target = root/"new.kt"
+        target.write_text("my work")
+        self.assertNotEqual(self.cli("undo", key, cwd=root, state=state).returncode, 0)
+        self.assertEqual(target.read_text(), "my work")
+
+    def test_create_invalid(self):
+        root = self.workspace()
+        (root/"link").symlink_to(root/"src")
+        (root/"bad.kt").symlink_to(root/"absent.kt")
+        (root/".gitignore").write_text("ignored.kt\nout/\n")
+        (root/"src/.gitignore").write_text("skip.kt\n")
+        for path in ["src/main.kt", "../bad.kt", "/tmp/other.kt", ".git/foo.kt",
+                     "link/foo.kt", "bad.kt", "ignored.kt", "src/skip.kt", "out/foo.kt",
+                     "target/x.rs", "secret.kt", "foo.kt/"]:
+            result = self.cli("create", "--parents", path, "hello", cwd=root)
+            self.assertNotEqual(result.returncode, 0, path)
+            self.assertNotIn("panicked", result.stderr)
+        self.assertNotEqual(self.cli("create", "missing/x.kt", "hello", cwd=root).returncode, 0)
+        self.assertEqual(self.server.gets, 0)
+        self.assertNotEqual(self.cli("create", "new.kt", "extra", cwd=root).returncode, 0)
+        self.assertFalse((root/"new.kt").exists())
 
     def test_edit_checkpoint(self):
         root, state = self.workspace(), self.workspace()
