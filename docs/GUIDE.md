@@ -46,9 +46,23 @@ suite runs against any build directory.
 - ARM64, static Linux and Termux builds: in CI. Not yet run on a real phone,
   Raspberry Pi or the owner's PC with a live Ollama model.
 - 0.5.0 navigation and chat snapshots merged (#6).
+- 0.6.0 to 0.9.1 merged: confirmed single- and multi-file edits with
+  checkpoints and undo, detected build and test tasks (fixed Cargo, Gradle
+  wrapper and Python commands, run only with `--run` and a typed
+  confirmation, with timeouts), the approved repair loop and source file
+  creation. #8 reached main directly; #9 to #11 landed through #12.
 - Debian and Arch packages: in CI (see above). Not installed on the owner's PC yet.
 - No license file yet. The packages say "no license chosen, all rights
   reserved" until one is added. Choose one before sharing packages.
+
+## Stacked pull requests
+
+When a stack of PRs is squash-merged, retarget each later PR to `main`
+before merging it. #9 to #11 were merged into their old base branches after
+#8 was squashed, so their work never reached `main` until #12. To land a
+stranded stack without rewriting anyone's branch: when `main`'s tree matches
+a commit already in the stack, merge `main` into the stack's tip with the
+`ours` strategy on a new branch, check the tree is unchanged, and open a PR.
 
 ## Shipping in VictorLinux (not done here)
 
