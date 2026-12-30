@@ -13,6 +13,7 @@ optdepends=('git: review staged changes and commits'
             'ollama: local model server')
 makedepends=('cargo')
 checkdepends=('python' 'git')
+options=('!debug')
 
 _repo() {
   cd "$startdir/../.."
