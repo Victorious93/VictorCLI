@@ -106,6 +106,14 @@ confirmations described in [README.md](README.md).
 Each artifact holds `victor`, `vl` and `SHA256SUMS`. Artifacts are CI
 downloads, not releases. Publishing a release is the owner's decision.
 
+`Draft release` (`.github/workflows/release-draft.yml`, run by hand with the
+ID of a green `VictorCLI` push run on `main`) copies that run's two `.deb`s and
+four static binaries, unchanged, into a **draft** release `vVERSION` with a new
+`SHA256SUMS`. It refuses a run that is not green, not from `main`, or a version
+that already has a release. The draft stays private until the owner publishes
+it. CI artifacts expire after 90 days; a published release does not, which is
+what VictorLinux pins its image to.
+
 `tests/cli.py` reads `VICTOR_BIN_DIR` (default `target/debug`) so the same
 suite runs against any build directory.
 
@@ -172,6 +180,7 @@ python3 tests/cli.py -v
 
 ## Changelog
 
+- 2026-12-30: Claude: added the hand-run `Draft release` workflow (copies a green CI run's packages into a draft release; the owner publishes). Needed so VictorLinux can pin a `.deb` that does not expire. No code change.
 - 2026-12-30: Victorious added this AGENTS.md and moved the existing developer and build guide here from `docs/GUIDE.md`. Corrected the outdated introduction about editing and execution. Documentation only.
 - 2026-12-30: VictorCLI 0.6.0 to 0.9.1 merged (#8, #12): confirmed single-file and multi-file edits, checkpoints and undo, detected build and test tasks, approved repair loop and source file creation.
 - 2026-12-30: Added Debian and Arch packages with install tests (#7).

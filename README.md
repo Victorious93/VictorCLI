@@ -339,7 +339,7 @@ an Android build for Termux, each with `SHA256SUMS`, plus Debian packages
 (amd64, arm64) and an Arch package (x86_64). See the
 [contributor guide](AGENTS.md#victorcli-behavior-decisions-and-builds) for what each build is tested with.
 
-Debian, Ubuntu or VictorLinux, from a downloaded CI artifact:
+Debian, Ubuntu or VictorLinux, from a published release or a downloaded CI artifact:
 
 ```bash
 sudo apt install ./victor-cli_*_amd64.deb
