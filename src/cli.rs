@@ -1,3 +1,5 @@
+#[path = "repair.rs"]
+mod repair;
 use signal_hook::{consts::SIGINT, flag};
 use std::sync::{
     Arc,
@@ -60,7 +62,11 @@ const HELP: &str = "VictorCLI by Victorious
 Use victor or vl for any command.
   victor models list
   victor tasks [--history]
+  victor diagnose < build.log
+  victor fix [--file PATH] [--build] [--attempts 1..3] [--system SYSTEM] [--timeout SECONDS] [--run] [--record]
   victor build | test [--system cargo|gradle|python] [--run] [--timeout SECONDS] [--record]
+  victor create [--apply] [--parents] FILE TASK
+  victor create [--apply] [--parents] --stdin FILE
   victor edit [--apply] FILE TASK
   victor edit [--apply] --files FILE FILE ... -- TASK
   victor checkpoints
@@ -82,9 +88,15 @@ fn clean(s: &str) -> String {
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
         .collect()
 }
-fn project_task(words: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+fn project_task(
+    words: &[String],
+    model: Option<&str>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
     use victor_core::tasks;
-    let action = words[0].as_str();
+    let fix = words[0] == "fix";
+    let mut action = if fix { "test" } else { words[0].as_str() };
+    let mut file = None;
+    let mut attempts = 1u8;
     if action == "tasks" {
         if words.len() == 1 {
             let available = tasks::detect();
@@ -113,6 +125,11 @@ fn project_task(words: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>
     let mut args = words[1..].iter().map(String::as_str);
     while let Some(arg) = args.next() {
         match arg {
+            "--file" if fix && file.is_none() => file = Some(args.next().ok_or("Missing path")?),
+            "--attempts" if fix => {
+                attempts = args.next().ok_or("Missing attempt count")?.parse()?
+            }
+            "--build" if fix => action = "build",
             "--run" => execute = true,
             "--record" => log = true,
             "--timeout" => seconds = args.next().ok_or("Missing timeout")?.parse()?,
@@ -135,11 +152,23 @@ fn project_task(words: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>
     if candidates.next().is_some() {
         return Err("Multiple matching tasks. Choose --system cargo, gradle or python.".into());
     }
-    let summary = format!(
+    let mut summary = format!(
         "Directory {:?}\nCommand {}\nTimeout {seconds}s",
         env::current_dir()?,
         task.command()
     );
+    if fix {
+        if !(1..=3).contains(&attempts) {
+            return Err("Select 1 to 3 repair attempts.".into());
+        }
+        if let Some(path) = file {
+            victor_core::edit::Change::prepare(path, "Check repair eligibility")?;
+            summary.push_str(&format!("\nRepair target {path:?}"));
+        } else {
+            summary.push_str("\nSelect repair target from reported source locations after failure");
+        }
+        summary.push_str(&format!(" · proposal limit {attempts}"));
+    }
     if !execute {
         writeln!(
             io::stdout(),
@@ -161,6 +190,17 @@ fn project_task(words: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>
         eprintln!("Cancelled. No task started.");
         return Ok(ExitCode::SUCCESS);
     }
+    if fix {
+        return repair::Repair {
+            file,
+            attempts,
+            model,
+            task,
+            timeout: std::time::Duration::from_secs(seconds),
+            record: log,
+        }
+        .run();
+    }
     let cancelled = Arc::new(AtomicBool::new(false));
     flag::register(SIGINT, cancelled.clone())?;
     flag::register(signal_hook::consts::SIGTERM, cancelled.clone())?;
@@ -168,6 +208,89 @@ fn project_task(words: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>
         cancelled.load(Ordering::SeqCst)
     })?;
     Ok(ExitCode::from(code))
+}
+fn creation(words: &[String], model: Option<&str>) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    use victor_core::edit::create::Creation;
+    let undo = words[0] == "undo";
+    let (mut apply, mut parents, mut stdin) = (false, false, false);
+    let mut args = words[1..].iter().map(String::as_str).peekable();
+    while let Some(&s) = args.peek() {
+        match s {
+            "--apply" => apply = true,
+            "--parents" if !undo => parents = true,
+            "--stdin" if !undo => stdin = true,
+            "--" => {
+                args.next();
+                break;
+            }
+            flag if flag.starts_with('-') => return Err("Unknown creation option.".into()),
+            _ => break,
+        }
+        args.next();
+    }
+    if apply && (!io::stderr().is_terminal() || (!stdin && !io::stdin().is_terminal())) {
+        return Err("A visible terminal is required for confirmation.".into());
+    }
+    let name = args.next().ok_or("Missing filename or checkpoint ID.")?;
+    let item = if undo {
+        if args.next().is_some() {
+            return Err("Use undo [--apply] ID.".into());
+        }
+        Creation::undo(name)?
+    } else {
+        let mut item = Creation::prepare(name, parents)?;
+        if stdin {
+            if args.next().is_some() {
+                return Err("Supply input with --stdin or a generation task, not both.".into());
+            }
+            let mut body = String::new();
+            io::stdin().take(60001).read_to_string(&mut body)?;
+            item.set_text(body)?;
+        } else {
+            let task = args.collect::<Vec<_>>().join(" ");
+            if task.trim().is_empty() || task.len() > 4096 {
+                return Err("Supply a creation task of 1–4096 bytes.".into());
+            }
+            let client = Ollama::new(
+                env::var("VICTOR_PORT")
+                    .unwrap_or_else(|_| "11434".into())
+                    .parse()?,
+            );
+            let prompt = format!(
+                "Create a new source file. Return only a JSON object with one string field named content containing the complete plain file text. No Markdown fences or path fields.\nFile: {name:?}\nTask: {task}"
+            );
+            item.propose(&client.session(model)?.ask(&prompt)?)?;
+        }
+        item
+    };
+    if !apply {
+        write!(io::stdout(), "{}", item.preview())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut tty = if stdin {
+        Some(io::BufReader::new(std::fs::File::open("/dev/tty")?))
+    } else {
+        None
+    };
+    let mut err = io::stderr().lock();
+    write!(err, "{}Type APPLY to confirm: ", item.preview())?;
+    err.flush()?;
+    let mut response = String::new();
+    if let Some(reader) = tty.as_mut() {
+        io::BufRead::read_line(reader, &mut response)?;
+    } else {
+        io::stdin().read_line(&mut response)?;
+    }
+    if response.trim() != "APPLY" {
+        writeln!(err, "Cancelled.")?;
+    } else if undo {
+        item.remove()?;
+        writeln!(err, "Removed file. Parent directories retained.")?;
+    } else {
+        let id = item.apply()?;
+        writeln!(err, "Created. Undo with vl undo --apply {id}")?;
+    }
+    Ok(ExitCode::SUCCESS)
 }
 fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1).peekable();
@@ -206,12 +329,38 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let words: Vec<_> = args.collect();
     if !literal
         && !pipe
+        && (words.first().is_some_and(|s| s == "create")
+            || (words.first().is_some_and(|s| s == "undo")
+                && words.last().is_some_and(|s| s.starts_with('c'))))
+    {
+        return creation(&words, model.as_deref());
+    }
+    if !literal && !pipe && words == ["diagnose"] {
+        if io::stdin().is_terminal() {
+            return Err("Pipe a log to vl diagnose.".into());
+        }
+        let mut bytes = Vec::new();
+        io::stdin().take(1048577).read_to_end(&mut bytes)?;
+        if bytes.len() > 1048576 {
+            return Err("Log exceeds 1 MiB. Pipe a smaller excerpt.".into());
+        }
+        let locations = victor_core::diagnostics::locate(&String::from_utf8_lossy(&bytes))?;
+        if locations.is_empty() {
+            return Err("No eligible source location found.".into());
+        }
+        for loc in locations {
+            writeln!(io::stdout(), "{}:{}", loc.path, loc.line)?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !literal
+        && !pipe
         && matches!(
             words.first().map(String::as_str),
-            Some("tasks" | "build" | "test")
+            Some("tasks" | "build" | "test" | "fix")
         )
     {
-        return project_task(&words);
+        return project_task(&words, model.as_deref());
     }
     use victor_core::sessions::{self, Saved};
     let mut saved = None;

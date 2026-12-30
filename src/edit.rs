@@ -1,4 +1,5 @@
 //! Bounded groups of local replacements. Only the caller chooses a path.
+pub mod create;
 use crate::{Result, plan, sessions};
 use rustix::fs::{self, Mode, OFlags};
 use serde::{Deserialize, Serialize};
@@ -329,11 +330,17 @@ pub fn checkpoints() -> Result<Vec<String>> {
                 .file_name()
                 .to_str()
                 .and_then(|s| s.strip_suffix(".edit"))
-            && id.parse::<u128>().is_ok()
+            && id.strip_prefix('c').unwrap_or(id).parse::<u128>().is_ok()
         {
             ids.push(id.to_owned());
         }
     }
-    ids.sort_unstable_by(|a, b| b.cmp(a));
+    ids.sort_unstable_by_key(|s| {
+        std::cmp::Reverse(
+            s.trim_start_matches('c')
+                .parse::<u128>()
+                .unwrap_or_default(),
+        )
+    });
     Ok(ids)
 }
