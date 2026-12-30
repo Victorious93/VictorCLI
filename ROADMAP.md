@@ -44,7 +44,8 @@
 
 ## Controlled editing and execution
 
-- Preview patches, preserve dirty work, reject stale edits and test rollback.
+- [x] 0.6 · Preview and approve one exact replacement, checkpoint local content and undo offline.
+- [ ] Support multi-file previews with per-file decisions and recovery.
 - Separate read, edit, execution and network permissions. Require explicit grants.
 - Add isolated build and test runners with timeouts, audit logs and bounded retries.
 - Integrate GitHub pull requests with CI checks before merge.

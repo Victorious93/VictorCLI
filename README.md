@@ -25,6 +25,35 @@ The session retains up to eight complete exchanges within 128 KiB in memory.
 Use `/model` to show the current model. `/model NAME` starts a clean session
 on success. A failed switch preserves the current conversation.
 
+## Edit a single source file
+
+From a trusted project directory, name one existing file and describe one change.
+Both commands send the entire selected file and task to the configured local Ollama server.
+Check for sensitive content first. The model must return exactly one JSON replacement.
+
+```bash
+vl edit src/main.kt "Rename the local variable total to subtotal"
+victor edit --apply src/main.kt "Rename the local variable total to subtotal"
+vl checkpoints
+```
+
+The first command only previews a proposal. The second generates a fresh proposal.
+Review the escaped removed and added lines in the terminal, then type **APPLY**
+to accept that specific change. Any other answer cancels. The CLI does not stage
+changes, execute generated commands or run tests. Check the result with `vl diff`.
+
+Use `vl undo ID` to preview the inverse change and `vl undo --apply ID` to confirm
+it offline in the same directory. Replace ID with the number printed after a write.
+Each write, including undo, creates a new owner-only, unencrypted `.edit` checkpoint
+beside saved sessions. It contains both file versions. Keep this directory private.
+
+- Only eligible, owner-writable UTF-8 files up to 60,000 bytes are supported.
+  The encoded prompt must fit 64 KiB. Links and ambiguous replacements are refused.
+- The CLI checks file contents and permissions again before replacing the file.
+  Undo refuses later changes. Avoid concurrent writers during the final rename.
+- Atomic replacement preserves ordinary permission bits. It can change ownership
+  metadata such as group, ACLs or extended attributes. Use ordinary source files.
+
 ## Navigate locally
 
 These commands do not contact Ollama. Git commands require a trusted checkout.

@@ -221,7 +221,7 @@ pub fn build(task: &str, focus: Option<&str>) -> Result<Plan> {
     Ok(Plan { preview, prompt })
 }
 
-fn walker() -> ignore::Walk {
+pub(crate) fn walker() -> ignore::Walk {
     ignore::WalkBuilder::new(".")
         .parents(false)
         .require_git(false)
