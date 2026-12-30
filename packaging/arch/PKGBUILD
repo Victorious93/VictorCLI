@@ -8,7 +8,7 @@ pkgdesc='VictorCLI terminal coding assistant for local Ollama models'
 arch=('x86_64' 'aarch64')
 url='https://github.com/Victorious93/VictorCLI'
 license=('LicenseRef-None')
-depends=('gcc-libs' 'glibc')
+depends=('glibc' 'libgcc')
 optdepends=('git: review staged changes and commits'
             'ollama: local model server')
 makedepends=('cargo')

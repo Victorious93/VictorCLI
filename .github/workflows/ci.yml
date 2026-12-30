@@ -158,6 +158,8 @@ jobs:
           persist-credentials: false
       - run: packaging/check-versions.sh
       - run: pacman -Syu --noconfirm --needed rust python git
+      - name: Show which package provides libgcc_s (runtime dependency)
+        run: pacman -Qo /usr/lib/libgcc_s.so.1
       - name: makepkg as an unprivileged user
         run: |
           useradd -m builder
