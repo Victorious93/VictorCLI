@@ -337,7 +337,7 @@ and restart Ollama before sharing private code.
 CI produces static `victor` and `vl` binaries for x86_64 and ARM64 Linux and
 an Android build for Termux, each with `SHA256SUMS`, plus Debian packages
 (amd64, arm64) and an Arch package (x86_64). See the
-[living guide](docs/GUIDE.md) for what each build is tested with.
+[contributor guide](AGENTS.md#victorcli-behavior-decisions-and-builds) for what each build is tested with.
 
 Debian, Ubuntu or VictorLinux, from a downloaded CI artifact:
 
@@ -373,3 +373,5 @@ example `target/x86_64-unknown-linux-musl/release`.
 
 The Linux integration suite uses the Python standard library, a pseudo-terminal
 and an ephemeral loopback HTTP server. See [the roadmap](ROADMAP.md).
+
+Contributors and coding agents: see [AGENTS.md](AGENTS.md) for project rules, open tasks and the changelog.
