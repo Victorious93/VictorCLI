@@ -116,6 +116,12 @@ server actually runs inference. Use a trusted Ollama installation. For strict
 local use, set [OLLAMA_NO_CLOUD=1](https://docs.ollama.com/faq) on the **server**
 and restart Ollama before sharing private code.
 
+## Builds
+
+CI produces static `victor` and `vl` binaries for x86_64 and ARM64 Linux and
+an Android build for Termux, each with `SHA256SUMS`. See the
+[living guide](docs/GUIDE.md) for what each build is tested with.
+
 ## Development
 
 ```bash
@@ -124,6 +130,9 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
 python3 tests/cli.py -v
 ```
+
+Set `VICTOR_BIN_DIR` to run the suite against another build directory, for
+example `target/x86_64-unknown-linux-musl/release`.
 
 The Linux integration suite uses the Python standard library, a pseudo-terminal
 and an ephemeral loopback HTTP server. See [the roadmap](ROADMAP.md).

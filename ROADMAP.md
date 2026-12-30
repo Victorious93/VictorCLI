@@ -25,6 +25,14 @@
 - [x] Preview numbered patches offline, filter by path and confirm before inference
 - [x] Test first-parent merges, staged isolation and index preservation
 
+## 0.5 · Builds for every device
+
+- [x] Static x86_64 and ARM64 Linux binaries, tested in CI on both architectures
+- [x] Termux/VictorSuite Android build with a smoke test in Termux's Docker image
+- [ ] Debian packages for amd64 and arm64 with an install test
+- [ ] Arch PKGBUILD checked with makepkg
+- [ ] Run on a real phone, Raspberry Pi and the target PC
+
 ## Next · Repository navigation
 
 - Add local source search with path and line references.
