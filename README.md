@@ -120,6 +120,36 @@ child exit status. Output goes to your terminal. Optional `--record` stores
 only timestamp (Unix milliseconds), system, task, exit code and duration as
 private .run filenames beside saved sessions. History shows the last 30 entries.
 
+## Repair a failing build or test
+
+Run from a trusted project root. Choose one existing file yourself. The first
+command previews the task without running it or contacting Ollama.
+
+```bash
+vl fix --file src/lib.rs
+vl fix --file src/lib.rs --run --attempts 2
+victor fix --build --system gradle --file app/src/main/java/example/Main.kt --run
+```
+
+1. Type **RUN** to execute the selected test task (or build with `--build`).
+   If it succeeds, the command ends without contacting Ollama.
+2. On failure, inspect the escaped tail of combined output (up to 3,000 bytes).
+   Type **SEND** only if that text and the complete target file are safe to
+   share with your Ollama server. Logs can include credentials. Each retry
+   also includes excerpts from prior failed proposals.
+3. Inspect the exact replacement. Type **APPLY** to checkpoint, write and
+   rerun the same command. Reject suggestions that merely weaken tests.
+4. A successful rerun keeps the edit. A failed rerun triggers offline rollback
+   of the target file if its content and mode still match the applied edit.
+   If rollback stops, inspect the printed checkpoint with `vl undo ID`.
+
+Default is one proposal. Set `--attempts` from 1 to 3. A repeated failed patch,
+missing diagnostics, invalid proposal, cancellation or exit code 124 or higher
+stops the loop. The per-run timeout and optional metadata recording work as
+described above. The runner executes project code with your account's access.
+Checkpoints cannot undo other effects of running that code. A zero exit status
+only establishes that the selected command returned success.
+
 ## Navigate locally
 
 These commands do not contact Ollama. Git commands require a trusted checkout.

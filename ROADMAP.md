@@ -50,7 +50,8 @@
 - Separate read, edit, execution and network permissions. Require explicit grants.
 - [x] 0.8 · Detect Cargo, Gradle wrapper and Python tasks. Require explicit terminal approval for execution.
 - [x] 0.8 · Add process-group cancellation, timeouts and optional local result metadata.
-- [ ] Isolate execution, analyze build failures and support bounded repair attempts.
+- [x] 0.9 · Capture limited diagnostics, approve single-file repair proposals, rerun and roll back failed attempts.
+- [ ] Isolate execution and extend verification to multiple tasks.
 - Integrate GitHub pull requests with CI checks before merge.
 
 ## Shared engine and fleet

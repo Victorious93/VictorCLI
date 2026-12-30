@@ -1,3 +1,5 @@
+#[path = "repair.rs"]
+mod repair;
 use signal_hook::{consts::SIGINT, flag};
 use std::sync::{
     Arc,
@@ -60,6 +62,7 @@ const HELP: &str = "VictorCLI by Victorious
 Use victor or vl for any command.
   victor models list
   victor tasks [--history]
+  victor fix --file PATH [--build] [--attempts 1..3] [--system SYSTEM] [--timeout SECONDS] [--run] [--record]
   victor build | test [--system cargo|gradle|python] [--run] [--timeout SECONDS] [--record]
   victor edit [--apply] FILE TASK
   victor edit [--apply] --files FILE FILE ... -- TASK
@@ -82,9 +85,15 @@ fn clean(s: &str) -> String {
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
         .collect()
 }
-fn project_task(words: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+fn project_task(
+    words: &[String],
+    model: Option<&str>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
     use victor_core::tasks;
-    let action = words[0].as_str();
+    let fix = words[0] == "fix";
+    let mut action = if fix { "test" } else { words[0].as_str() };
+    let mut file = None;
+    let mut attempts = 1u8;
     if action == "tasks" {
         if words.len() == 1 {
             let available = tasks::detect();
@@ -113,6 +122,11 @@ fn project_task(words: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>
     let mut args = words[1..].iter().map(String::as_str);
     while let Some(arg) = args.next() {
         match arg {
+            "--file" if fix && file.is_none() => file = Some(args.next().ok_or("Missing path")?),
+            "--attempts" if fix => {
+                attempts = args.next().ok_or("Missing attempt count")?.parse()?
+            }
+            "--build" if fix => action = "build",
             "--run" => execute = true,
             "--record" => log = true,
             "--timeout" => seconds = args.next().ok_or("Missing timeout")?.parse()?,
@@ -135,11 +149,21 @@ fn project_task(words: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>
     if candidates.next().is_some() {
         return Err("Multiple matching tasks. Choose --system cargo, gradle or python.".into());
     }
-    let summary = format!(
+    let mut summary = format!(
         "Directory {:?}\nCommand {}\nTimeout {seconds}s",
         env::current_dir()?,
         task.command()
     );
+    if fix {
+        if !(1..=3).contains(&attempts) {
+            return Err("Select 1 to 3 repair attempts.".into());
+        }
+        let path = file.ok_or("Use fix --file PATH.")?;
+        victor_core::edit::Change::prepare(path, "Check repair eligibility")?;
+        summary.push_str(&format!(
+            "\nRepair target {path:?} · proposal limit {attempts}"
+        ));
+    }
     if !execute {
         writeln!(
             io::stdout(),
@@ -160,6 +184,17 @@ fn project_task(words: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>
     if answer.trim() != "RUN" {
         eprintln!("Cancelled. No task started.");
         return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(file) = file {
+        return repair::Repair {
+            file,
+            attempts,
+            model,
+            task,
+            timeout: std::time::Duration::from_secs(seconds),
+            record: log,
+        }
+        .run();
     }
     let cancelled = Arc::new(AtomicBool::new(false));
     flag::register(SIGINT, cancelled.clone())?;
@@ -208,10 +243,10 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         && !pipe
         && matches!(
             words.first().map(String::as_str),
-            Some("tasks" | "build" | "test")
+            Some("tasks" | "build" | "test" | "fix")
         )
     {
-        return project_task(&words);
+        return project_task(&words, model.as_deref());
     }
     use victor_core::sessions::{self, Saved};
     let mut saved = None;

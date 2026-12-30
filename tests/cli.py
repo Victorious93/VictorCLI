@@ -44,6 +44,8 @@ class Handler(BaseHTTPRequestHandler):
         task = data["messages"][-1]["content"]
         if task.startswith("Return only a JSON object"):
             edit = {"old": "main()", "new": "start()"}
+            if "Try a different fix" in task and "REPEAT" not in task:
+                edit["new"] = "second()"
             if task.endswith("extra-path"):
                 edit["path"] = "other.kt"
             text = "invalid" if task.endswith("bad-json") else json.dumps(edit)
@@ -605,6 +607,69 @@ class Cli(unittest.TestCase):
         wrapper = root / "gradlew"
         wrapper.write_text("#!/bin/sh\n" + script + "\n")
         wrapper.chmod(0o700)
+
+    def test_fix_real_python(self):
+        root, state = self.workspace(), self.workspace()
+        (root / "pyproject.toml").touch()
+        (root / "test_app.py").write_text(
+            "import unittest, app\nclass Example(unittest.TestCase):\n"
+            "    def test_start(self):\n        self.assertEqual(app.start(), 5)\n")
+        file = root / "app.py"
+        file.write_text("# existing work\ndef main(): return 5\n")
+        result = self.run_task(root, "fix", "--file", "app.py", state=state,
+                               answer=b"RUN\nSEND\nAPPLY")
+        self.assertEqual(result, 0)
+        self.assertIn("AttributeError", self.server.calls[0]["messages"][0]["content"])
+        self.assertEqual(file.read_text(), "# existing work\ndef start(): return 5\n")
+        self.assertEqual(len(list(state.rglob("*.edit"))), 1)
+
+    def test_fix_no_send_or_write(self):
+        root, state = self.workspace(), self.workspace()
+        self.gradle_fixture(root, "echo broken >&2; exit 7")
+        args = ["fix", "--file", "src/main.kt"]
+        self.assertIn("Preview only", self.cli(*args, cwd=root).stdout)
+        self.assertNotEqual(self.cli(*args, "--attempts", "4", cwd=root).returncode, 0)
+        self.assertNotEqual(self.cli(*args, "--run", cwd=root, input="RUN\n").returncode, 0)
+        self.assertEqual(self.run_task(root, *args, state=state, answer=b"RUN\nno"), 7)
+        self.assertEqual(self.server.gets, 0)
+        self.assertEqual(self.run_task(root, *args, state=state, answer=b"RUN\nSEND\nno"), 7)
+        self.assertEqual(len(self.server.calls), 1)
+        self.assertFalse(list(state.rglob("*.edit")))
+        self.gradle_fixture(root, "exit 0")
+        self.assertEqual(self.run_task(root, *args, state=state), 0)
+        self.assertEqual(len(self.server.calls), 1)
+
+    def test_fix_retry_rollback(self):
+        root, state = self.workspace(), self.workspace()
+        self.gradle_fixture(root, "echo run >> count; echo BROKEN >&2; exit 4")
+        file = root / "src/main.kt"
+        initial = file.read_bytes()
+        result = self.run_task(root, "fix", "--build", "--file", "src/main.kt",
+                               "--attempts", "2", state=state,
+                               answer=b"RUN\nSEND\nAPPLY\nSEND\nAPPLY")
+        self.assertEqual(result, 4)
+        self.assertEqual(len(self.server.calls), 2)
+        self.assertEqual((root/"count").read_text().splitlines(), ["run"]*3)
+        self.assertEqual(initial, file.read_bytes())
+        self.assertEqual(len(list(state.rglob("*.edit"))), 4)
+
+    def test_fix_repeated_failure(self):
+        root, state = self.workspace(), self.workspace()
+        self.gradle_fixture(root, "echo run >> count; echo REPEAT >&2; exit 4")
+        result = self.run_task(root, "fix", "--file", "src/main.kt",
+                               "--attempts", "3", state=state,
+                               answer=b"RUN\nSEND\nAPPLY\nSEND")
+        self.assertEqual(result, 4)
+        self.assertEqual(len(self.server.calls), 2)
+        self.assertEqual((root/"count").read_text().splitlines(), ["run"]*2)
+
+    def test_fix_protect_later_work(self):
+        root, state = self.workspace(), self.workspace()
+        self.gradle_fixture(root, "if grep -q start src/main.kt; then echo later > src/main.kt; fi\necho failure; exit 5")
+        result = self.run_task(root, "fix", "--file", "src/main.kt", state=state,
+                               answer=b"RUN\nSEND\nAPPLY")
+        self.assertNotEqual(result, 0)
+        self.assertEqual((root/"src/main.kt").read_text(), "later\n")
 
     def test_task_preview(self):
         root = self.workspace()

@@ -148,15 +148,68 @@ pub fn execute(
     log: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<u8> {
+    run(task, timeout, log, cancelled, None)
+}
+
+/// Collect only a short diagnostic tail. The pipe is nonblocking so a detached
+/// descendant keeping its output open cannot hold the CLI past the deadline.
+pub fn capture(
+    task: Task,
+    timeout: Duration,
+    log: bool,
+    cancelled: impl Fn() -> bool,
+) -> Result<(u8, String)> {
+    let mut tail = Vec::new();
+    let code = run(task, timeout, log, cancelled, Some(&mut tail))?;
+    let text = String::from_utf8_lossy(&tail);
+    Ok((
+        code,
+        text[text.ceil_char_boundary(text.len().saturating_sub(3000))..].to_owned(),
+    ))
+}
+fn drain(reader: &mut io::PipeReader, tail: &mut Vec<u8>) {
+    use io::Read;
+    let mut buf = [0; 8192];
+    for _ in 0..128 {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                tail.extend_from_slice(&buf[..n]);
+                let remove = tail.len().saturating_sub(3000);
+                tail.drain(..remove);
+            }
+        }
+    }
+}
+fn run(
+    task: Task,
+    timeout: Duration,
+    log: bool,
+    cancelled: impl Fn() -> bool,
+    mut tail: Option<&mut Vec<u8>>,
+) -> Result<u8> {
     let start = Instant::now();
-    let mut child = Command::new(task.argv[0])
+    let mut cmd = Command::new(task.argv[0]);
+    let mut reader = if tail.is_some() {
+        let (r, w) = io::pipe()?;
+        rustix::fs::fcntl_setfl(&r, rustix::fs::OFlags::NONBLOCK)?;
+        cmd.stdout(w.try_clone()?).stderr(w);
+        Some(r)
+    } else {
+        None
+    };
+    let mut child = cmd
         .args(&task.argv[1..])
         .stdin(Stdio::null())
         .process_group(0)
         .spawn()
         .map_err(|e| format!("Could not start {}: {e}", task.argv[0]))?;
+    drop(cmd);
     let group = Pid::from_raw(child.id() as i32).ok_or("Invalid child PID")?;
     let code = loop {
+        if let (Some(r), Some(t)) = (&mut reader, tail.as_deref_mut()) {
+            drain(r, t)
+        }
         if let Some(status) = child.try_wait()? {
             break status
                 .code()
@@ -172,8 +225,11 @@ pub fn execute(
             child.wait()?;
             break if interrupted { 130 } else { 124 };
         }
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(if reader.is_some() { 5 } else { 40 }));
     };
+    if let (Some(r), Some(t)) = (&mut reader, tail) {
+        drain(r, t)
+    }
     let elapsed = start.elapsed();
     if log && let Err(e) = record(task, code, elapsed) {
         writeln!(io::stderr(), "Could not record task result: {e}")?;
