@@ -11,6 +11,9 @@ import tempfile
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+# CI can point the suite at other builds, such as static release binaries.
+BIN_DIR = Path(os.environ.get("VICTOR_BIN_DIR", "target/debug")).resolve()
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -73,7 +76,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Cli(unittest.TestCase):
-    binary = Path("target/debug/victor").resolve()
+    binary = BIN_DIR / "victor"
 
     def setUp(self):
         self.server = HTTPServer(("127.0.0.1", 0), Handler)
@@ -374,7 +377,7 @@ class Cli(unittest.TestCase):
 
 
 class ShortCommand(Cli):
-    binary = Path("target/debug/vl").resolve()
+    binary = BIN_DIR / "vl"
 
 
 if __name__ == "__main__":
