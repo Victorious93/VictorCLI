@@ -574,6 +574,84 @@ class Cli(unittest.TestCase):
         self.assertNotEqual(self.cli("edit", "src/main.kt", "rename", cwd=root).returncode, 0)
         self.assertEqual(file.read_text(), "main() main()")
 
+    def run_task(self, root, *args, answer=b"RUN", interrupt=False, state=None):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        env = dict(os.environ, VICTOR_PORT=str(self.server.server_port))
+        if state:
+            env["XDG_STATE_HOME"] = str(state)
+        proc = subprocess.Popen([self.binary, *args, "--run"], cwd=root, stdin=slave,
+                                stdout=slave, stderr=slave, env=env)
+        try:
+            data = b""
+            while b"Type RUN" not in data:
+                self.assertTrue(select.select([master], [], [], 5)[0], data)
+                data += os.read(master, 4096)
+            os.write(master, answer+b"\n")
+            if interrupt:
+                while b"RUNNING" not in data:
+                    self.assertTrue(select.select([master], [], [], 5)[0], data)
+                    data += os.read(master, 4096)
+                proc.send_signal(signal.SIGINT)
+            return proc.wait(timeout=8)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def gradle_fixture(self, root, script):
+        (root / "settings.gradle.kts").touch()
+        wrapper = root / "gradlew"
+        wrapper.write_text("#!/bin/sh\n" + script + "\n")
+        wrapper.chmod(0o700)
+
+    def test_task_preview(self):
+        root = self.workspace()
+        self.gradle_fixture(root, "touch ran")
+        (root / "Cargo.toml").touch()
+        (root / "Cargo.lock").touch()
+        (root / "pyproject.toml").touch()
+        result = self.cli("tasks", cwd=root)
+        self.assertIn("cargo test --locked", result.stdout)
+        self.assertIn("gradlew --no-daemon assemble", result.stdout)
+        self.assertIn("python3 -m unittest discover", result.stdout)
+        self.assertIn("Preview only", self.cli("build", "--system", "gradle", cwd=root).stdout)
+        for args in [("test",), ("test", "--system", "fake"), ("test", "--timeout", "0"),
+                     ("test", "--system", "gradle", "--run"), ("build", "touch ran")]:
+            self.assertNotEqual(self.cli(*args, input="RUN\n", cwd=root).returncode, 0)
+        self.assertFalse((root / "ran").exists())
+        self.assertEqual(self.server.gets, 0)
+
+    def test_task_approval_and_history(self):
+        root, state = self.workspace(), self.workspace()
+        self.gradle_fixture(root, 'echo "$@" > ran; exit 7')
+        self.assertEqual(self.run_task(root, "build", answer=b"no"), 0)
+        self.assertFalse((root / "ran").exists())
+        self.assertEqual(self.run_task(root, "build", state=state), 7)
+        self.assertEqual((root / "ran").read_text().strip(), "--no-daemon assemble")
+        self.assertEqual(self.cli("tasks", "--history", cwd=root, state=state).stdout, "")
+        self.assertEqual(self.run_task(root, "test", "--record", state=state), 7)
+        self.assertIn("gradle test exit 7", self.cli("tasks", "--history", cwd=root, state=state).stdout)
+        self.assertEqual(self.server.gets, 0)
+
+    def test_task_interrupt_and_timeout(self):
+        root = self.workspace()
+        self.gradle_fixture(root, "echo RUNNING; sleep 10")
+        self.assertEqual(self.run_task(root, "test", interrupt=True), 130)
+        self.assertEqual(self.run_task(root, "test", "--timeout", "1"), 124)
+
+    def test_real_python_task(self):
+        root = self.workspace()
+        (root / "pyproject.toml").touch()
+        (root / "tests").mkdir()
+        (root / "tests/test_example.py").write_text(
+            "import unittest, pathlib\nclass Example(unittest.TestCase):\n"
+            "    def test_example(self):\n        pathlib.Path('passed').touch()\n")
+        self.assertEqual(self.run_task(root, "test"), 0)
+        self.assertTrue((root / "passed").exists())
+        self.assertEqual(self.server.gets, 0)
+
     def test_model_switch(self):
         self.server.models.append({"name": "second"})
         master, slave = pty.openpty()
