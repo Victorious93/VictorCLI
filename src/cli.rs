@@ -59,6 +59,10 @@ impl Interrupt {
 const HELP: &str = "VictorCLI by Victorious
 Use victor or vl for any command.
   victor models list
+  victor search TEXT
+  victor status | diff [--staged]
+  victor sessions | history NAME | resume NAME
+  In chat use /save NAME to store a private local snapshot.
   victor [--model NAME] review [--staged | --last-commit] [--file PATH] [--preview | --yes] [TASK]
   victor [--model NAME] plan [--preview | --yes] [--file PATH] TASK
   victor [--model NAME] [chat | PROMPT]
@@ -107,6 +111,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let words: Vec<_> = args.collect();
+    use victor_core::sessions::{self, Saved};
+    let mut saved = None;
+    if !literal && !pipe {
+        let result = match words.first().map(String::as_str) {
+            Some("search") => Some(victor_core::plan::search(&words[1..].join(" "))?),
+            Some("status" | "diff") => Some(victor_core::review::local(&words)?),
+            Some("sessions") if words.len() == 1 => Some(
+                sessions::list()?
+                    .into_iter()
+                    .map(|n| format!("{n}\n"))
+                    .collect(),
+            ),
+            Some("history") if words.len() == 2 => Some(Saved::load(&words[1])?.transcript()),
+            Some("resume") if words.len() == 2 => {
+                if !io::stdin().is_terminal() {
+                    return Err("Resume requires an interactive terminal.".into());
+                }
+                saved = Some(Saved::load(&words[1])?);
+                None
+            }
+            Some("sessions" | "resume" | "history") => {
+                return Err("Use sessions, resume NAME or history NAME.".into());
+            }
+            _ => None,
+        };
+        if let Some(output) = result {
+            write!(io::stdout(), "{}", clean(&output))?;
+            return Ok(());
+        }
+    }
     let client = Ollama::new(
         env::var("VICTOR_PORT")
             .unwrap_or_else(|_| "11434".into())
@@ -206,9 +240,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else if (words.is_empty() || words == ["chat"]) && !io::stdin().is_terminal() {
         return Err("Interactive chat needs a terminal. Use --stdin PROMPT for piped text.".into());
     }
-    let mut session = client.session(model.as_deref())?;
+    let resume = saved.is_some();
+    let mut session = if let Some(snapshot) = saved {
+        snapshot.resume(&client)?
+    } else {
+        client.session(model.as_deref())?
+    };
     let interrupt = Interrupt::install()?;
-    if pipe || (!words.is_empty() && words != ["chat"]) {
+    if pipe || (!resume && !words.is_empty() && words != ["chat"]) {
         return interrupt.reply(
             &mut session,
             &prompt,
@@ -226,6 +265,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         match line.trim() {
             "/exit" | "/quit" => break,
             "/clear" => session.clear(),
+            "/save" => eprintln!("Use /save NAME"),
+            s if s.starts_with("/save ") => match session.save(s[6..].trim()) {
+                Ok(()) => eprintln!("Saved local snapshot"),
+                Err(e) => eprintln!("{}", clean(&e.to_string())),
+            },
             "/model" => eprintln!("{}", clean(session.model())),
             s if s.starts_with("/model ") => match client.session(Some(s[7..].trim())) {
                 Ok(next) => {

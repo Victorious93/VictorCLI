@@ -35,8 +35,10 @@
 
 ## Next · Repository navigation
 
-- Add local source search with path and line references.
-- Summarize branch status, staged changes and unstaged changes without inference.
+- [x] 0.5 · Search eligible local source with path and line references.
+- [x] 0.5 · Inspect Git status and staged or unstaged diffs without inference.
+- [x] 0.5 · Save named, directory-scoped chat snapshots and inspect or resume them.
+- [ ] Add symbol-aware search and session management.
 
 ## Controlled editing and execution
 
@@ -47,7 +49,7 @@
 
 ## Shared engine and fleet
 
-- Add opt-in session storage, provider routing and model benchmarks.
+- Add provider routing and model benchmarks.
 - Test ARM64 VictorSuite packaging and VictorLinux installation.
 - Expose scoped tools to DroidCommand AI and VictorBots. Add authenticated fleet
   pairing, revocation and per-device permissions before remote execution.

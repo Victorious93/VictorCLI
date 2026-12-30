@@ -17,7 +17,7 @@ pub enum Source {
     LastCommit,
 }
 
-fn snapshot(source: Source, focus: Option<&str>) -> Result<Vec<u8>> {
+fn command() -> Command {
     let mut git = Command::new("git");
     git.args([
         "--no-pager",
@@ -37,6 +37,10 @@ fn snapshot(source: Source, focus: Option<&str>) -> Result<Vec<u8>> {
     .env_remove("GIT_DIFF_OPTS")
     .stdin(Stdio::null())
     .stdout(Stdio::piped());
+    git
+}
+fn snapshot(source: Source, focus: Option<&str>) -> Result<Vec<u8>> {
+    let mut git = command();
     match source {
         Source::Staged => git.args(["diff", "--cached"]),
         Source::LastCommit => git.args([
@@ -75,6 +79,32 @@ fn snapshot(source: Source, focus: Option<&str>) -> Result<Vec<u8>> {
         }
         git.arg(path);
     }
+    output(git)
+}
+pub fn local(args: &[String]) -> Result<String> {
+    let mut git = command();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["status"] => {
+            git.args(["status", "--short", "--branch", "--ignore-submodules=all"]);
+        }
+        ["diff"] | ["diff", "--staged"] => {
+            git.args([
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=all",
+            ]);
+            if args.len() == 2 {
+                git.arg("--cached");
+            }
+        }
+        _ => return Err("Use status, diff or diff --staged.".into()),
+    }
+    Ok(String::from_utf8_lossy(&output(git)?).into_owned())
+}
+fn output(mut git: Command) -> Result<Vec<u8>> {
     let mut child = git.spawn().map_err(|e| format!("Cannot start Git: {e}"))?;
     let mut buf = Vec::new();
     let read = child
@@ -89,10 +119,10 @@ fn snapshot(source: Source, focus: Option<&str>) -> Result<Vec<u8>> {
     let status = child.wait()?;
     read?;
     if buf.len() as u64 > LIMIT {
-        return Err("Git output exceeds 4 MiB. Narrow the review with --file.".into());
+        return Err("Git output exceeds 4 MiB. Reduce the selected changes.".into());
     }
     if !status.success() {
-        return Err("Git review failed. Check the repository and selected revision.".into());
+        return Err("Git command failed. Check the repository and selected revision.".into());
     }
     Ok(buf)
 }
