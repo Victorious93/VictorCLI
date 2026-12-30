@@ -25,6 +25,47 @@ The session retains up to eight complete exchanges within 128 KiB in memory.
 Use `/model` to show the current model. `/model NAME` starts a clean session
 on success. A failed switch preserves the current conversation.
 
+## Navigate locally
+
+These commands do not contact Ollama. Git commands require a trusted checkout.
+
+```bash
+vl search "AccessibilityService"
+victor status
+vl diff
+vl diff --staged
+```
+
+Search matches literal, case-sensitive text under the current directory and
+prints path, line number and an excerpt. It uses the planner's source filters,
+file and scan limits and stops at 200 matching lines. Status shows the branch
+and short Git status. Diff shows unstaged changes by default. These Git views
+skip submodules, cap output at 4 MiB and may display sensitive tracked files.
+
+## Save and resume a conversation
+
+Chat stays in memory until you explicitly type `/save NAME` in chat. For
+example, after a completed turn type `/save android-debug`, then `/exit`.
+From the same directory you can use either executable.
+
+```bash
+vl sessions
+victor history android-debug
+vl resume android-debug
+```
+
+Listing and history are offline. Resume selects the saved model and sends
+prior context with your next chat message. Save again under a **new name**
+to capture later turns. Names accept 1–64 ASCII letters, digits, hyphens
+or underscores. Snapshots contain only retained turns (up to eight exchanges
+and 128 KiB). Switching models or clearing chat leaves snapshots unchanged.
+
+Files are unencrypted JSON with owner-only permissions under
+`$XDG_STATE_HOME/victor/<device>-<inode>/` or
+`~/.local/state/victor/<device>-<inode>/`. Treat them as private data.
+A moved or recreated working directory can make snapshots unavailable.
+Delete the corresponding JSON file to remove a snapshot.
+
 ## Stream and cancel replies
 
 Chat streams by default. One-shot prompts, planning and stdin requests stream

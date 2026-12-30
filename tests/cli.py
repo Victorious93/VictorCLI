@@ -88,9 +88,9 @@ class Cli(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def cli(self, *args, **kwargs):
+    def cli(self, *args, state=None, **kwargs):
         return subprocess.run([self.binary, *args], capture_output=True,
-                              text=True, timeout=5, env={"VICTOR_PORT": str(self.server.server_port),
+                              text=True, timeout=5, env={**({"XDG_STATE_HOME":str(state)} if state else {}), "VICTOR_PORT": str(self.server.server_port),
                               "HTTP_PROXY": "http://127.0.0.1:1"}, **kwargs)
 
     def test_closed_output_pipe(self):
@@ -360,6 +360,64 @@ class Cli(unittest.TestCase):
         self.assertNotEqual(self.cli("review", "--last-commit", "--staged",
                                      "--yes", cwd=root).returncode, 0)
         self.assertEqual(self.server.gets, 0)
+
+    def test_local_navigation(self):
+        root = self.repo()
+        file = root / "src/main.kt"
+        file.write_text("staged\n")
+        self.git(root, "add", "src/main.kt")
+        file.write_text("staged\nneedle\n")
+        (root / ".gitignore").write_text("ignore.rs\n")
+        for name in ["secret.rs", "ignore.rs"]:
+            (root / name).write_text("needle")
+        self.assertEqual(self.cli("search", "needle", cwd=root).stdout,
+                         "src/main.kt:2:needle\n")
+        self.assertIn("MM src/main.kt", self.cli("status", cwd=root).stdout)
+        self.assertIn("+needle", self.cli("diff", cwd=root).stdout)
+        staged = self.cli("diff", "--staged", cwd=root).stdout
+        self.assertIn("+staged", staged)
+        self.assertNotIn("needle", staged)
+        self.assertEqual(self.server.gets, 0)
+
+    def saved_chat(self, root, state, lines, *args):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        os.write(master, lines + b"/exit\n")
+        return self.cli(*args, cwd=root, stdin=slave, state=state)
+
+    def test_resume(self):
+        root = self.workspace()
+        state = self.workspace() / "state"
+        self.saved_chat(root, state, b"unsaved\n")
+        self.assertFalse(state.exists())
+        result = self.saved_chat(root, state, b"first\n/save demo\nsecond\n/save demo\n")
+        self.assertIn("Saved local snapshot", result.stderr)
+        file, = state.rglob("demo.json")
+        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        gets = self.server.gets
+        self.assertEqual(self.cli("sessions", cwd=root, state=state).stdout, "demo\n")
+        self.assertEqual(self.cli("sessions", cwd=root/"src", state=state).stdout, "")
+        self.assertEqual(self.cli("history", "demo", cwd=root, state=state).stdout,
+                         "user: first\nassistant: ok\n")
+        self.assertEqual(self.server.gets, gets)
+        self.saved_chat(root, state, b"next\n", "resume", "demo")
+        self.assertEqual([m["content"] for m in self.server.calls[-1]["messages"]],
+                         ["first", "ok", "next"])
+
+    def test_bad_snapshots(self):
+        root = self.workspace()
+        state = self.workspace()
+        self.saved_chat(root, state, b"hi\n/save demo\n")
+        file, = state.rglob("demo.json")
+        file.chmod(0o644)
+        self.assertNotEqual(self.cli("history", "demo", cwd=root, state=state).returncode, 0)
+        file.chmod(0o600)
+        file.with_name("link.json").symlink_to(file)
+        for name in ["link", "../demo"]:
+            self.assertNotEqual(self.cli("history", name, cwd=root, state=state).returncode, 0)
+        file.write_text("{}")
+        self.assertNotEqual(self.cli("history", "demo", cwd=root, state=state).returncode, 0)
 
     def test_model_switch(self):
         self.server.models.append({"name": "second"})

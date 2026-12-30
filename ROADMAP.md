@@ -25,10 +25,11 @@
 - [x] Preview numbered patches offline, filter by path and confirm before inference
 - [x] Test first-parent merges, staged isolation and index preservation
 
-## Next · Repository navigation
+## 0.5 · Local navigation and saved conversations
 
-- Add local source search with path and line references.
-- Summarize branch status, staged changes and unstaged changes without inference.
+- [x] Search eligible local source with path and line references.
+- [x] Inspect Git status and staged or unstaged diffs without inference.
+- [x] Save named, directory-scoped chat snapshots and inspect or resume them.
 
 ## Controlled editing and execution
 

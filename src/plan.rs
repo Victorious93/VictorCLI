@@ -142,20 +142,7 @@ pub fn build(task: &str, focus: Option<&str>) -> Result<Plan> {
     let mut bytes = 0;
     let mut limited = false;
     let mut found = false;
-    let walk = ignore::WalkBuilder::new(".")
-        .parents(false)
-        .require_git(false)
-        .ignore(false)
-        .git_global(false)
-        .follow_links(false)
-        .sort_by_file_path(|a, b| a.cmp(b))
-        .filter_entry(|e| {
-            !matches!(
-                e.file_name().to_str(),
-                Some("target" | "node_modules" | "build" | "dist" | "vendor" | "__pycache__")
-            )
-        })
-        .build();
+    let walk = walker();
     for (i, item) in walk.enumerate() {
         if i >= 20000 || bytes >= MAX_SCAN {
             limited = true;
@@ -232,4 +219,65 @@ pub fn build(task: &str, focus: Option<&str>) -> Result<Plan> {
         return Err("Plan exceeds context limit.".into());
     }
     Ok(Plan { preview, prompt })
+}
+
+fn walker() -> ignore::Walk {
+    ignore::WalkBuilder::new(".")
+        .parents(false)
+        .require_git(false)
+        .ignore(false)
+        .git_global(false)
+        .follow_links(false)
+        .sort_by_file_path(|a, b| a.cmp(b))
+        .filter_entry(|e| {
+            !matches!(
+                e.file_name().to_str(),
+                Some("target" | "node_modules" | "build" | "dist" | "vendor" | "__pycache__")
+            )
+        })
+        .build()
+}
+pub fn search(query: &str) -> Result<String> {
+    if query.trim().is_empty() || query.len() > 1024 {
+        return Err("Search requires 1-1024 bytes of literal text.".into());
+    }
+    let root = File::open(".")?;
+    let mut out = String::new();
+    let (mut count, mut bytes) = (0, 0);
+    for (i, item) in walker().enumerate() {
+        if i >= 20000 || bytes >= MAX_SCAN {
+            out.push_str("[scan limit reached]\n");
+            break;
+        }
+        let entry = item?;
+        if let Some(err) = entry.error() {
+            return Err(format!("Invalid ignore rules: {err}").into());
+        }
+        let path = entry.path().strip_prefix(".")?;
+        if !entry.file_type().is_some_and(|t| t.is_file()) || !allowed(path) {
+            continue;
+        }
+        bytes += MAX_FILE.min(entry.metadata()?.len() as usize);
+        let Some(body) = read(&root, path) else {
+            continue;
+        };
+        for (line, text) in body.lines().enumerate() {
+            if let Some(at) = text.find(query) {
+                if count == 200 {
+                    out.push_str("[200 matching lines shown]\n");
+                    return Ok(out);
+                }
+                let start = text.floor_char_boundary(at.saturating_sub(120));
+                let end = text.floor_char_boundary(text.len().min(at + query.len() + 240));
+                out.push_str(&format!(
+                    "{}:{}:{}\n",
+                    path.display(),
+                    line + 1,
+                    &text[start..end]
+                ));
+                count += 1;
+            }
+        }
+    }
+    Ok(out)
 }
