@@ -42,6 +42,24 @@ jobs:
           name: victorcli-x86_64-linux
           path: dist/
           if-no-files-found: error
+      - name: Build the Debian package
+        run: packaging/debian/build-deb.sh dist deb
+      - name: Install, run and remove the package on Debian stable
+        run: |
+          docker run --rm -v "$PWD/deb:/pkg:ro" debian:stable sh -euc '
+            apt-get update -qq
+            apt-get install -y -qq /pkg/*.deb >/dev/null
+            victor --version && vl --help >/dev/null && dpkg -L victor-cli
+            apt-get purge -y -qq victor-cli >/dev/null
+            ! test -e /usr/bin/victor && ! test -e /usr/bin/vl
+            apt-get install -y -qq apt-file >/dev/null && apt-file update >/dev/null
+            echo "Other Debian packages with /usr/bin/victor or /usr/bin/vl:"
+            apt-file search -x "^/usr/bin/(victor|vl)$" || echo none'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: victorcli-deb-amd64
+          path: deb/*.deb
+          if-no-files-found: error
   # Native ARM64 runner: full suite on glibc, then static binaries for
   # ARM boards, VictorLinux on ARM and proot distributions.
   linux-arm64:
@@ -67,6 +85,21 @@ jobs:
         with:
           name: victorcli-aarch64-linux
           path: dist/
+          if-no-files-found: error
+      - name: Build the Debian package
+        run: packaging/debian/build-deb.sh dist deb
+      - name: Install, run and remove the package on Debian stable
+        run: |
+          docker run --rm -v "$PWD/deb:/pkg:ro" debian:stable sh -euc '
+            apt-get update -qq
+            apt-get install -y -qq /pkg/*.deb >/dev/null
+            victor --version && vl --help >/dev/null
+            apt-get purge -y -qq victor-cli >/dev/null
+            ! test -e /usr/bin/victor && ! test -e /usr/bin/vl'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: victorcli-deb-arm64
+          path: deb/*.deb
           if-no-files-found: error
   # Android (Bionic) binaries for Termux and VictorSuite. API 24 matches
   # Termux's Android 7 minimum.
@@ -114,3 +147,31 @@ jobs:
           docker run --rm -v "$PWD/dist:/mnt/victorcli:ro" termux/termux-docker:aarch64 \
             sh -c '/mnt/victorcli/victor --version && /mnt/victorcli/vl --help >/dev/null &&
               if /mnt/victorcli/victor models list; then echo "expected no server" >&2; exit 1; fi'
+  # Build, test, install and remove the Arch package with makepkg.
+  arch-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: packaging/check-versions.sh
+      - run: pacman -Syu --noconfirm --needed rust python git
+      - name: makepkg as an unprivileged user
+        run: |
+          useradd -m builder
+          chown -R builder "$GITHUB_WORKSPACE"
+          cd packaging/arch
+          su builder -c 'makepkg --noconfirm --cleanbuild'
+      - name: Install, run and remove
+        run: |
+          pacman -U --noconfirm packaging/arch/victor-cli-*.pkg.tar.zst
+          victor --version && vl --help >/dev/null && pacman -Ql victor-cli
+          pacman -R --noconfirm victor-cli
+          ! test -e /usr/bin/victor
+      - uses: actions/upload-artifact@v4
+        with:
+          name: victorcli-arch-x86_64
+          path: packaging/arch/victor-cli-*.pkg.tar.zst
+          if-no-files-found: error

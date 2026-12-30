@@ -1,0 +1,9 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: VictorCLI
+Source: https://github.com/Victorious93/VictorCLI
+
+Files: *
+Copyright: Victorious
+License: none
+ No license has been chosen for VictorCLI yet. Until one is added to the
+ repository, all rights are reserved by the copyright holder.

@@ -1,0 +1,44 @@
+# Maintainer: Victorious
+# Builds VictorCLI from the repository checkout that contains this file.
+# From packaging/arch run: makepkg -si
+pkgname=victor-cli
+pkgver=0.5.0
+pkgrel=1
+pkgdesc='VictorCLI terminal coding assistant for local Ollama models'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Victorious93/VictorCLI'
+license=('LicenseRef-None')
+depends=('gcc-libs' 'glibc')
+optdepends=('git: review staged changes and commits'
+            'ollama: local model server')
+makedepends=('cargo')
+checkdepends=('python' 'git')
+
+_repo() {
+  cd "$startdir/../.."
+}
+
+prepare() {
+  _repo
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  _repo
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --frozen --release
+}
+
+check() {
+  _repo
+  VICTOR_BIN_DIR="$srcdir/target/release" python tests/cli.py
+}
+
+package() {
+  _repo
+  install -Dm755 "$srcdir/target/release/victor" "$pkgdir/usr/bin/victor"
+  install -Dm755 "$srcdir/target/release/vl" "$pkgdir/usr/bin/vl"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
