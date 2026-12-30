@@ -25,6 +25,34 @@ The session retains up to eight complete exchanges within 128 KiB in memory.
 Use `/model` to show the current model. `/model NAME` starts a clean session
 on success. A failed switch preserves the current conversation.
 
+## Create a source file
+
+Choose the destination yourself. By default, VictorCLI previews the complete
+file as escaped lines without writing anything. With `--apply`, a new proposal
+is generated and shown for review. Type **APPLY** to confirm that exact text.
+
+```bash
+vl create --parents src/ui/Status.kt "Write a Kotlin status data class"
+victor create --apply --parents src/ui/Status.kt "Write a Kotlin status data class"
+printf '%s\\n' 'fn main() {}' | vl create --apply --stdin src/example.rs
+```
+
+Generation sends the requested path and instruction to your configured Ollama
+server. Use `create --stdin` for exact local UTF-8 input without inference.
+Piped input cannot provide approval. Confirmation uses the controlling terminal.
+
+- Missing directories require `--parents`. New directories use mode 0700 and
+  files use 0600. Creation requires a filesystem supporting hard links and
+  Unix permissions. Use private app storage in Termux.
+- Existing destinations, linked parents, hidden or sensitive paths, common
+  output directories and paths excluded by local .gitignore files are rejected.
+  The text limit is 60,000 bytes.
+- Use `vl checkpoints` to find the creation ID beginning with **c**.
+  `vl undo ID` previews removal. `vl undo --apply ID` removes only the unchanged
+  created file after confirmation. Parent directories and the unencrypted
+  creation checkpoint remain. There is no automatic redo for file removal.
+  Avoid concurrent modifications during undo.
+
 ## Edit a single source file
 
 From a trusted project directory, name one existing file and describe one change.
@@ -39,7 +67,7 @@ vl checkpoints
 
 The first command only previews a proposal. The second generates a fresh proposal.
 Review the escaped removed and added lines in the terminal, then type **APPLY**
-to accept that specific change. Any other answer cancels. The CLI does not stage
+to accept that specific change. Any other answer cancels. The edit command does not stage
 changes, execute generated commands or run tests. Check the result with `vl diff`.
 
 Use `vl undo ID` to preview the inverse change and `vl undo --apply ID` to confirm
@@ -53,6 +81,124 @@ beside saved sessions. It contains both file versions. Keep this directory priva
   Undo refuses later changes. Avoid concurrent writers during the final rename.
 - Atomic replacement preserves ordinary permission bits. It can change ownership
   metadata such as group, ACLs or extended attributes. Use ordinary source files.
+
+## Review several edits together
+
+Choose two to eight existing source files and separate the shared instruction
+from the paths with `--`. Quote paths containing spaces.
+
+```bash
+vl edit --files src/client.rs tests/client.rs -- "Rename retry_delay to backoff_delay"
+victor edit --apply --files src/client.rs tests/client.rs -- "Rename retry_delay to backoff_delay"
+```
+
+Both commands send each selected file to the configured local Ollama server in a
+separate request. The model sees one file at a time. Every file must have a
+valid, unique replacement before selection starts. A fresh run generates new
+proposals. Preview without `--apply` makes no writes.
+
+With `--apply`, use **y** to include a proposal, **n** or Enter to skip it,
+and **q** to cancel the batch. Review the selected changes together, then
+type **APPLY**. Check that skipped changes do not leave callers out of sync.
+One checkpoint covers exactly the approved files. Use `vl checkpoints` to
+find the ID, then `vl undo ID` to preview or `vl undo --apply ID` to restore.
+
+Each file is replaced atomically, but a batch spans multiple writes. VictorCLI
+checks all selected files before starting and each file again before replacing
+it. If a write fails, it attempts to reverse earlier writes in reverse order.
+After an interruption, undo skips files already matching their original state
+and refuses to overwrite unrelated changes. If rollback reports a conflict,
+inspect the affected files and the checkpoint before continuing.
+
+## Preview and run project tasks
+
+Run from the project root. These commands work without Ollama.
+
+```bash
+vl tasks
+vl build
+vl test --system cargo
+vl test --run --timeout 300 --record
+vl tasks --history
+```
+
+`build` and `test` only preview the command unless you add `--run` and type
+**RUN** in a terminal. Check the directory and command before approving.
+No arbitrary shell arguments or model-generated commands are accepted.
+**Use trusted projects only.** Project scripts, plugins and tests run as your
+user, inherit your environment and can write files and access the network.
+This is not a sandbox. The runner passes no interactive input to the child.
+
+| System | Detected by | Build | Test |
+| --- | --- | --- | --- |
+| cargo | Cargo.toml | cargo build | cargo test |
+| gradle | gradlew plus Gradle settings or build file | ./gradlew --no-daemon assemble | ./gradlew --no-daemon test |
+| python | pyproject.toml, setup.py, setup.cfg, requirements.txt or pytest.ini | unavailable | python3 -m unittest discover |
+
+Cargo adds `--locked` when Cargo.lock exists. Gradle requires an executable
+wrapper. Python selects `-m pytest` with pytest.ini, otherwise it uses unittest
+and starts in tests/ if present. Verify the test count in the output.
+When multiple systems match, choose one with `--system cargo`, `--system gradle`
+or `--system python`. Use `vl -- test ...` for an ordinary AI prompt.
+
+The default timeout is 600 seconds, adjustable from 1 to 3600. Ctrl+C and
+timeouts terminate the task process group and return 130 or 124 respectively.
+Detached services can outlive the group. Ordinary completion preserves the
+child exit status. Output goes to your terminal. Optional `--record` stores
+only timestamp (Unix milliseconds), system, task, exit code and duration as
+private .run filenames beside saved sessions. History shows the last 30 entries.
+
+## Repair a failing build or test
+
+Run from a trusted project root. Without `--file`, VictorCLI looks for source
+locations in the failed task's output. The first command previews the task
+without running it or contacting Ollama.
+
+```bash
+vl fix
+vl fix --run
+vl fix --build --run
+vl fix --file src/lib.rs --run --attempts 2
+victor fix --build --system gradle --file app/src/main/java/example/Main.kt --run
+```
+
+1. Type **RUN** to execute the selected test task (or build with `--build`).
+   If it succeeds, the command ends without contacting Ollama.
+2. On failure, inspect the escaped tail of combined output (up to 3,000 bytes).
+   If several workspace files match, select a number or press Enter to cancel.
+   If none match, retry with `--file PATH`. Check the selected path carefully.
+   A file mentioned by the compiler or test runner may only be a caller.
+   Type **SEND** only if that text and the complete target file are safe to
+   share with your Ollama server. Logs can include credentials. Each retry
+   also includes excerpts from prior failed proposals.
+3. Inspect the exact replacement. Type **APPLY** to checkpoint, write and
+   rerun the same command. Reject suggestions that merely weaken tests.
+4. A successful rerun keeps the edit. A failed rerun triggers offline rollback
+   of the target file if its content and mode still match the applied edit.
+   If rollback stops, inspect the printed checkpoint with `vl undo ID`.
+
+Default is one proposal. Set `--attempts` from 1 to 3. A repeated failed patch,
+missing diagnostics, invalid proposal, cancellation or exit code 124 or higher
+stops the loop. The per-run timeout and optional metadata recording work as
+described above. The runner executes project code with your account's access.
+Checkpoints cannot undo other effects of running that code. A zero exit status
+only establishes that the selected command returned success.
+
+### Inspect saved diagnostics offline
+
+```bash
+vl diagnose < build.log
+```
+
+This reads at most 1 MiB of UTF-8 log input and lists the first reported line
+for each matching workspace path. It does not run tasks or call Ollama.
+Supported formats include Rust compiler arrows, Python traceback frames,
+and common Kotlin and Java path/line diagnostics. Match paths are checked
+against the first 20,000 entries of the filtered workspace scan. Paths outside
+the workspace, ignored paths and symlinks are excluded. A match identifies
+a reported location, not a verified cause or permission to edit. Automatic
+repair uses the same matching logic on the final 3,000 bytes and keeps the
+selected file fixed throughout retries. Use `vl -- diagnose` for a chat prompt.
 
 ## Navigate locally
 

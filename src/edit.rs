@@ -1,4 +1,5 @@
-//! A single local replacement. Only the caller chooses a path.
+//! Bounded groups of local replacements. Only the caller chooses a path.
+pub mod create;
 use crate::{Result, plan, sessions};
 use rustix::fs::{self, Mode, OFlags};
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+const LIMIT: u64 = 8 * 1024 * 1024;
+const CREATE: OFlags = OFlags::WRONLY
+    .union(OFlags::CREATE)
+    .union(OFlags::EXCL)
+    .union(OFlags::CLOEXEC);
 const FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW)
@@ -82,7 +88,7 @@ struct Replacement {
     new: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Change {
     directory: PathBuf,
     path: String,
@@ -153,6 +159,13 @@ impl Change {
         out
     }
     pub fn undo(id: &str) -> Result<Self> {
+        let mut changes = Self::undo_group(id)?;
+        if changes.len() != 1 {
+            return Err("Use undo_group for multiple files.".into());
+        }
+        Ok(changes.remove(0))
+    }
+    pub fn undo_group(id: &str) -> Result<Vec<Self>> {
         if id.is_empty() || id.len() > 40 || !id.bytes().all(|b| b.is_ascii_digit()) {
             return Err("Invalid checkpoint ID.".into());
         }
@@ -162,17 +175,59 @@ impl Change {
             Mode::empty(),
         )?);
         let meta = f.metadata()?;
-        if !meta.is_file() || !sessions::private(&meta) || meta.nlink() != 1 || meta.len() > 1048576
-        {
+        if !meta.is_file() || !sessions::private(&meta) || meta.nlink() != 1 || meta.len() > LIMIT {
             return Err("Unsafe checkpoint.".into());
         }
-        let mut c: Self = serde_json::from_reader(f.take(1048576))?;
-        if c.directory != env::current_dir()? || !valid(&c.before) || !valid(&c.after) {
-            return Err("Invalid checkpoint.".into());
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Single(Change),
+            Group(Vec<Change>),
         }
+        let items = match serde_json::from_reader(f.take(LIMIT))? {
+            Saved::Single(c) => vec![c],
+            Saved::Group(v) => v,
+        };
+        Self::validate(&items)?;
+        let mut inverse = Vec::new();
+        for c in items.into_iter().rev() {
+            // A process interrupted between renames may have only applied a prefix.
+            if c.verify().is_ok() {
+                continue;
+            }
+            let reverse = c.inverse();
+            reverse.verify()?;
+            inverse.push(reverse);
+        }
+        if inverse.is_empty() {
+            return Err("Already restored. Nothing to undo.".into());
+        }
+        Ok(inverse)
+    }
+    fn inverse(&self) -> Self {
+        let mut c = self.clone();
         std::mem::swap(&mut c.before, &mut c.after);
-        c.verify()?;
-        Ok(c)
+        c
+    }
+    fn validate(changes: &[Self]) -> Result<()> {
+        if !(1..=8).contains(&changes.len()) {
+            return Err("Select 1 to 8 files.".into());
+        }
+        let mut paths = std::collections::HashSet::new();
+        for c in changes {
+            if c.directory != env::current_dir()?
+                || !valid(&c.before)
+                || !valid(&c.after)
+                || c.before == c.after
+                || !paths.insert(Path::new(&c.path))
+            {
+                return Err("Invalid or duplicate change.".into());
+            }
+        }
+        Ok(())
+    }
+    pub fn path(&self) -> &str {
+        &self.path
     }
     fn verify(&self) -> Result<File> {
         eligible(&self.path)?;
@@ -185,27 +240,59 @@ impl Change {
         Ok(dir)
     }
     pub fn apply(&self) -> Result<String> {
-        if !valid(&self.after) {
-            return Err("No valid proposal.".into());
+        Self::apply_group(std::slice::from_ref(self))
+    }
+    pub fn apply_group(changes: &[Self]) -> Result<String> {
+        Self::validate(changes)?;
+        for change in changes {
+            change.verify()?;
         }
-        let dir = self.verify()?;
         let id = SystemTime::now()
             .duration_since(UNIX_EPOCH)?
             .as_nanos()
             .to_string();
         let state = File::open(sessions::directory(true)?)?;
-        let create = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+        let bytes = if changes.len() == 1 {
+            serde_json::to_vec(&changes[0])?
+        } else {
+            serde_json::to_vec(changes)?
+        };
+        if bytes.len() as u64 > LIMIT {
+            return Err("Checkpoint too large.".into());
+        }
         let mut checkpoint = File::from(fs::openat(
             &state,
             format!("{id}.edit"),
-            create,
+            CREATE,
             Mode::from_raw_mode(0o600),
         )?);
-        serde_json::to_writer(&mut checkpoint, self)?;
+        checkpoint.write_all(&bytes)?;
         checkpoint.sync_all()?;
         state.sync_all()?;
+        for (i, c) in changes.iter().enumerate() {
+            if let Err(error) = c.replace(&id) {
+                let mut failed = vec![];
+                for prior in changes[..i].iter().rev() {
+                    if prior.inverse().replace(&id).is_err() {
+                        failed.push(prior.path());
+                    }
+                }
+                if failed.is_empty() {
+                    return Err(format!(
+                        "Write failed for {:?}: {error}. No earlier changes remain.",
+                        c.path
+                    )
+                    .into());
+                }
+                return Err(format!("Write failed: {error}. Rollback incomplete for {failed:?}. Inspect checkpoint {id}.").into());
+            }
+        }
+        Ok(id)
+    }
+    fn replace(&self, id: &str) -> Result<()> {
+        let dir = self.verify()?;
         let tmp = format!(".victor-{id}.tmp");
-        let mut file = File::from(fs::openat(&dir, &tmp, create, Mode::from_raw_mode(0o600))?);
+        let mut file = File::from(fs::openat(&dir, &tmp, CREATE, Mode::from_raw_mode(0o600))?);
         let path = Path::new(&self.path);
         let result = (|| -> Result<()> {
             file.write_all(self.after.as_bytes())?;
@@ -226,8 +313,7 @@ impl Change {
         if result.is_err() {
             let _ = fs::unlinkat(&dir, &tmp, fs::AtFlags::empty());
         }
-        result?;
-        Ok(id)
+        result
     }
 }
 
@@ -244,11 +330,17 @@ pub fn checkpoints() -> Result<Vec<String>> {
                 .file_name()
                 .to_str()
                 .and_then(|s| s.strip_suffix(".edit"))
-            && id.parse::<u128>().is_ok()
+            && id.strip_prefix('c').unwrap_or(id).parse::<u128>().is_ok()
         {
             ids.push(id.to_owned());
         }
     }
-    ids.sort_unstable_by(|a, b| b.cmp(a));
+    ids.sort_unstable_by_key(|s| {
+        std::cmp::Reverse(
+            s.trim_start_matches('c')
+                .parse::<u128>()
+                .unwrap_or_default(),
+        )
+    });
     Ok(ids)
 }

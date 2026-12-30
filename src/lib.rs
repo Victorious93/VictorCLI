@@ -1,8 +1,10 @@
 //! Loopback-only Ollama client and in-memory conversations.
+pub mod diagnostics;
 pub mod edit;
 pub mod plan;
 pub mod review;
 pub mod sessions;
+pub mod tasks;
 use serde::{Deserialize, Serialize};
 use std::{error::Error, time::Duration};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;

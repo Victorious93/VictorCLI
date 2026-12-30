@@ -42,8 +42,17 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.calls.append(data)
         task = data["messages"][-1]["content"]
+        if task.startswith("Create a new source file."):
+            item = {"content": "fun hello() = Unit\n"}
+            if task.endswith("extra"):
+                item["path"] = "ignored.kt"
+            self.reply({"done": True, "message": {"role": "assistant",
+                                                  "content": json.dumps(item)}})
+            return
         if task.startswith("Return only a JSON object"):
             edit = {"old": "main()", "new": "start()"}
+            if "Try a different fix" in task and "REPEAT" not in task:
+                edit["new"] = "second()"
             if task.endswith("extra-path"):
                 edit["path"] = "other.kt"
             text = "invalid" if task.endswith("bad-json") else json.dumps(edit)
@@ -429,7 +438,7 @@ class Cli(unittest.TestCase):
         file.write_text("{}")
         self.assertNotEqual(self.cli("history", "demo", cwd=root, state=state).returncode, 0)
 
-    def approve(self, root, state, *args, answer=b"APPLY", before=None):
+    def approve(self, root, state, *args, answer=b"APPLY", before=None, choices=b""):
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
@@ -437,6 +446,8 @@ class Cli(unittest.TestCase):
                                 env={"VICTOR_PORT": str(self.server.server_port),
                                      "XDG_STATE_HOME": str(state)})
         try:
+            if choices:
+                os.write(master, choices)
             data = b""
             while b"Type APPLY" not in data:
                 self.assertTrue(select.select([master], [], [], 5)[0], data)
@@ -449,6 +460,141 @@ class Cli(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+
+    def group(self):
+        root, state = self.workspace(), self.workspace()
+        args = ["edit", "--apply", "--files", "first.kt", "src/main.kt", "--", "rename"]
+        first, second = root/"first.kt", root/"src/main.kt"
+        first.write_text("// existing work\nfun first() = main()\n")
+        return root, state, args, first, second
+
+    def test_group_select(self):
+        root, state, args, a, b = self.group()
+        initial = b.read_bytes()
+        preview = self.cli("edit", *args[2:], cwd=root, state=state)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual(preview.stdout.count("start()"), 2)
+        self.assertFalse(list(state.rglob("*.edit")))
+        self.assertEqual(self.approve(root, state, *args, choices=b"y\nn\n"), 0)
+        self.assertIn("start()", a.read_text())
+        self.assertEqual(b.read_bytes(), initial)
+        self.assertTrue(all(len(c["messages"]) == 1 for c in self.server.calls))
+        saved, = state.rglob("*.edit")
+        self.assertNotIn("src/main.kt", saved.read_text())
+
+    def test_group_undo(self):
+        root, state, args, a, b = self.group()
+        initial = [p.read_bytes() for p in (a, b)]
+        self.assertEqual(self.approve(root, state, *args, choices=b"y\ny\n"), 0)
+        checkpoint, = state.rglob("*.edit")
+        self.assertEqual(len(json.loads(checkpoint.read_text())), 2)
+        self.assertTrue(all("start()" in p.read_text() for p in (a, b)))
+        gets = self.server.gets
+        self.assertEqual(self.approve(root, state, "undo", "--apply", checkpoint.stem), 0)
+        self.assertEqual([p.read_bytes() for p in (a, b)], initial)
+        self.assertEqual(self.server.gets, gets)
+
+    def test_group_partial_recovery(self):
+        root, state, args, a, b = self.group()
+        original = [p.read_bytes() for p in (a, b)]
+        self.assertEqual(self.approve(root, state, *args, choices=b"y\ny\n"), 0)
+        checkpoint, = state.rglob("*.edit")
+        b.write_text("independent edit")
+        self.assertNotEqual(self.cli("undo", checkpoint.stem, cwd=root, state=state).returncode, 0)
+        # Simulate an interrupted group with only the first file replaced.
+        b.write_bytes(original[1])
+        preview = self.cli("undo", checkpoint.stem, cwd=root, state=state)
+        self.assertNotIn("src/main.kt", preview.stdout)
+        self.assertEqual(self.approve(root, state, "undo", "--apply", checkpoint.stem), 0)
+        self.assertEqual([p.read_bytes() for p in (a, b)], original)
+
+    def test_group_reject_before_writes(self):
+        root, state, args, a, b = self.group()
+        initial = a.read_bytes()
+        for paths in [["first.kt", "first.kt"], ["first.kt", "../bad.kt"], ["first.kt"]]:
+            result = self.cli("edit", "--files", *paths, "--", "rename", cwd=root)
+            self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.server.gets, 0)
+        self.assertEqual(self.approve(root, state, *args, choices=b"y\ny\n", answer=b"no"), 0)
+        self.assertNotEqual(self.approve(root, state, *args, choices=b"y\ny\n",
+                            before=lambda: b.write_text("other work")), 0)
+        self.assertEqual(a.read_bytes(), initial)
+        self.assertEqual(b.read_text(), "other work")
+        self.assertFalse(list(state.rglob("*.edit")))
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses directory permissions")
+    def test_group_write_failure_rolls_back(self):
+        root, state, args, a, b = self.group()
+        initial = [p.read_bytes() for p in (a, b)]
+        b.parent.chmod(0o555)
+        try:
+            self.assertNotEqual(self.approve(root, state, *args, choices=b"y\ny\n"), 0)
+        finally:
+            b.parent.chmod(0o755)
+        self.assertEqual([p.read_bytes() for p in (a, b)], initial)
+        self.assertEqual(len(list(state.rglob("*.edit"))), 1)
+        self.assertFalse(list(root.rglob(".victor-*.tmp")))
+
+    def test_create_preview_offline(self):
+        root = self.workspace()
+        result = self.cli("create", "--parents", "--stdin", "foo/new.rs",
+                          input="fn main() {}\n", cwd=root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("fn main()", result.stdout)
+        self.assertFalse((root/"foo").exists())
+        self.assertEqual(self.server.gets, 0)
+
+    def test_create_and_undo(self):
+        root, state = self.workspace(), self.workspace()
+        args = ["create", "--apply", "--parents", "src/lib/new.kt", "hello"]
+        target = root/"src/lib/new.kt"
+        self.assertEqual(self.approve(root, state, *args, answer=b"no"), 0)
+        self.assertFalse(target.parent.exists())
+        self.assertEqual(self.approve(root, state, *args), 0)
+        self.assertEqual(target.read_text(), "fun hello() = Unit\n")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        key = self.cli("checkpoints", state=state, cwd=root).stdout.strip()
+        self.assertRegex(key, "^c[0-9]+$")
+        self.assertIn("Remove file", self.cli("undo", key, state=state, cwd=root).stdout)
+        (target.parent/"sibling.kt").write_text("keep")
+        self.assertEqual(self.approve(root, state, "undo", "--apply", key), 0)
+        self.assertFalse(target.exists())
+        self.assertEqual((target.parent/"sibling.kt").read_text(), "keep")
+
+    def test_create_no_overwrite(self):
+        root, state = self.workspace(), self.workspace()
+        target = root/"new.kt"
+        result = self.approve(root, state, "create", "--apply", "new.kt", "hello",
+                              before=lambda: target.write_text("from another process"))
+        self.assertNotEqual(result, 0)
+        self.assertEqual(target.read_text(), "from another process")
+        self.assertFalse(list(state.rglob("*.edit")))
+
+    def test_create_modified(self):
+        root, state = self.workspace(), self.workspace()
+        self.assertEqual(self.approve(root, state, "create", "--apply", "new.kt", "hello"), 0)
+        key = self.cli("checkpoints", state=state, cwd=root).stdout.strip()
+        target = root/"new.kt"
+        target.write_text("my work")
+        self.assertNotEqual(self.cli("undo", key, cwd=root, state=state).returncode, 0)
+        self.assertEqual(target.read_text(), "my work")
+
+    def test_create_invalid(self):
+        root = self.workspace()
+        (root/"link").symlink_to(root/"src")
+        (root/"bad.kt").symlink_to(root/"absent.kt")
+        (root/".gitignore").write_text("ignored.kt\nout/\n")
+        (root/"src/.gitignore").write_text("skip.kt\n")
+        for path in ["src/main.kt", "../bad.kt", "/tmp/other.kt", ".git/foo.kt",
+                     "link/foo.kt", "bad.kt", "ignored.kt", "src/skip.kt", "out/foo.kt",
+                     "target/x.rs", "secret.kt", "foo.kt/"]:
+            result = self.cli("create", "--parents", path, "hello", cwd=root)
+            self.assertNotEqual(result.returncode, 0, path)
+            self.assertNotIn("panicked", result.stderr)
+        self.assertNotEqual(self.cli("create", "missing/x.kt", "hello", cwd=root).returncode, 0)
+        self.assertEqual(self.server.gets, 0)
+        self.assertNotEqual(self.cli("create", "new.kt", "extra", cwd=root).returncode, 0)
+        self.assertFalse((root/"new.kt").exists())
 
     def test_edit_checkpoint(self):
         root, state = self.workspace(), self.workspace()
@@ -497,6 +643,192 @@ class Cli(unittest.TestCase):
         file.write_text("main() main()")
         self.assertNotEqual(self.cli("edit", "src/main.kt", "rename", cwd=root).returncode, 0)
         self.assertEqual(file.read_text(), "main() main()")
+
+    def run_task(self, root, *args, answer=b"RUN", interrupt=False, state=None):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        env = dict(os.environ, VICTOR_PORT=str(self.server.server_port))
+        if state:
+            env["XDG_STATE_HOME"] = str(state)
+        proc = subprocess.Popen([self.binary, *args, "--run"], cwd=root, stdin=slave,
+                                stdout=slave, stderr=slave, env=env)
+        try:
+            data = b""
+            while b"Type RUN" not in data:
+                self.assertTrue(select.select([master], [], [], 5)[0], data)
+                data += os.read(master, 4096)
+            os.write(master, answer+b"\n")
+            if interrupt:
+                while b"RUNNING" not in data:
+                    self.assertTrue(select.select([master], [], [], 5)[0], data)
+                    data += os.read(master, 4096)
+                proc.send_signal(signal.SIGINT)
+            return proc.wait(timeout=8)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def gradle_fixture(self, root, script):
+        (root / "settings.gradle.kts").touch()
+        wrapper = root / "gradlew"
+        wrapper.write_text("#!/bin/sh\n" + script + "\n")
+        wrapper.chmod(0o700)
+
+    def test_diagnose_offline(self):
+        root = self.workspace()
+        for name in ["lib.rs", "app.py", "App.java", "secret.rs", "ignore.kt"]:
+            (root/name).touch()
+        (root/".gitignore").write_text("ignore.kt\n")
+        (root/"link.kt").symlink_to(root/"src/main.kt")
+        log = (f"error: invalid\n  --> lib.rs:12:4\n"
+               f'  File "{root}/app.py", line 7, in call\n'
+               f"e: file://{root}/src/main.kt:13:5 unexpected\n"
+               f"{root}/App.java:6: error\n"
+               "lib.rs:19:3\nsecret.rs:1\nignore.kt:1\nlink.kt:3\n"
+               "src/../lib.rs:2\n/outside/app.py:2\n")
+        result = self.cli("diagnose", cwd=root, input=log)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["lib.rs:12", "app.py:7", "src/main.kt:13", "App.java:6"])
+        self.assertNotEqual(self.cli("diagnose", cwd=root, input="x"*1048577).returncode, 0)
+        self.assertEqual(self.server.gets, 0)
+
+    def test_fix_detect_one(self):
+        root, state = self.workspace(), self.workspace()
+        self.gradle_fixture(root, 'grep -q start src/main.kt && exit 0\n'
+                                  'echo "e: src/main.kt: (1, 5): broken" >&2; exit 7')
+        self.assertIn("Preview only", self.cli("fix", cwd=root).stdout)
+        self.assertEqual(self.run_task(root, "fix", state=state,
+                                      answer=b"RUN\nSEND\nAPPLY"), 0)
+        self.assertIn("start()", (root/"src/main.kt").read_text())
+
+    def test_fix_choose_target(self):
+        root, state = self.workspace(), self.workspace()
+        (root/"other.kt").write_text("// unrelated\nfun main() = Unit")
+        self.gradle_fixture(root, 'grep -q start src/main.kt && exit 0\n'
+                                  'echo "other.kt:2:1"; echo "src/main.kt:1:1"; exit 7')
+        self.assertEqual(self.run_task(root, "fix", state=state, answer=b"RUN\n"), 7)
+        self.assertEqual(self.server.gets, 0)
+        self.assertEqual(self.run_task(root, "fix", state=state,
+                                      answer=b"RUN\n2\nSEND\nAPPLY"), 0)
+        self.assertNotIn("unrelated", self.server.calls[0]["messages"][0]["content"])
+        self.assertIn("main()", (root/"other.kt").read_text())
+
+    def test_fix_unmatched_stops(self):
+        root = self.workspace()
+        self.gradle_fixture(root, 'echo "../outside.rs:5:2"; exit 7')
+        self.assertEqual(self.run_task(root, "fix"), 7)
+        self.assertEqual(self.server.gets, 0)
+
+    def test_fix_real_python(self):
+        root, state = self.workspace(), self.workspace()
+        (root / "pyproject.toml").touch()
+        (root / "test_app.py").write_text(
+            "import unittest, app\nclass Example(unittest.TestCase):\n"
+            "    def test_start(self):\n        self.assertEqual(app.start(), 5)\n")
+        file = root / "app.py"
+        file.write_text("# existing work\ndef main(): return 5\n")
+        result = self.run_task(root, "fix", "--file", "app.py", state=state,
+                               answer=b"RUN\nSEND\nAPPLY")
+        self.assertEqual(result, 0)
+        self.assertIn("AttributeError", self.server.calls[0]["messages"][0]["content"])
+        self.assertEqual(file.read_text(), "# existing work\ndef start(): return 5\n")
+        self.assertEqual(len(list(state.rglob("*.edit"))), 1)
+
+    def test_fix_no_send_or_write(self):
+        root, state = self.workspace(), self.workspace()
+        self.gradle_fixture(root, "echo broken >&2; exit 7")
+        args = ["fix", "--file", "src/main.kt"]
+        self.assertIn("Preview only", self.cli(*args, cwd=root).stdout)
+        self.assertNotEqual(self.cli(*args, "--attempts", "4", cwd=root).returncode, 0)
+        self.assertNotEqual(self.cli(*args, "--run", cwd=root, input="RUN\n").returncode, 0)
+        self.assertEqual(self.run_task(root, *args, state=state, answer=b"RUN\nno"), 7)
+        self.assertEqual(self.server.gets, 0)
+        self.assertEqual(self.run_task(root, *args, state=state, answer=b"RUN\nSEND\nno"), 7)
+        self.assertEqual(len(self.server.calls), 1)
+        self.assertFalse(list(state.rglob("*.edit")))
+        self.gradle_fixture(root, "exit 0")
+        self.assertEqual(self.run_task(root, *args, state=state), 0)
+        self.assertEqual(len(self.server.calls), 1)
+
+    def test_fix_retry_rollback(self):
+        root, state = self.workspace(), self.workspace()
+        self.gradle_fixture(root, "echo run >> count; echo BROKEN >&2; exit 4")
+        file = root / "src/main.kt"
+        initial = file.read_bytes()
+        result = self.run_task(root, "fix", "--build", "--file", "src/main.kt",
+                               "--attempts", "2", state=state,
+                               answer=b"RUN\nSEND\nAPPLY\nSEND\nAPPLY")
+        self.assertEqual(result, 4)
+        self.assertEqual(len(self.server.calls), 2)
+        self.assertEqual((root/"count").read_text().splitlines(), ["run"]*3)
+        self.assertEqual(initial, file.read_bytes())
+        self.assertEqual(len(list(state.rglob("*.edit"))), 4)
+
+    def test_fix_repeated_failure(self):
+        root, state = self.workspace(), self.workspace()
+        self.gradle_fixture(root, "echo run >> count; echo REPEAT >&2; exit 4")
+        result = self.run_task(root, "fix", "--file", "src/main.kt",
+                               "--attempts", "3", state=state,
+                               answer=b"RUN\nSEND\nAPPLY\nSEND")
+        self.assertEqual(result, 4)
+        self.assertEqual(len(self.server.calls), 2)
+        self.assertEqual((root/"count").read_text().splitlines(), ["run"]*2)
+
+    def test_fix_protect_later_work(self):
+        root, state = self.workspace(), self.workspace()
+        self.gradle_fixture(root, "if grep -q start src/main.kt; then echo later > src/main.kt; fi\necho failure; exit 5")
+        result = self.run_task(root, "fix", "--file", "src/main.kt", state=state,
+                               answer=b"RUN\nSEND\nAPPLY")
+        self.assertNotEqual(result, 0)
+        self.assertEqual((root/"src/main.kt").read_text(), "later\n")
+
+    def test_task_preview(self):
+        root = self.workspace()
+        self.gradle_fixture(root, "touch ran")
+        (root / "Cargo.toml").touch()
+        (root / "Cargo.lock").touch()
+        (root / "pyproject.toml").touch()
+        result = self.cli("tasks", cwd=root)
+        self.assertIn("cargo test --locked", result.stdout)
+        self.assertIn("gradlew --no-daemon assemble", result.stdout)
+        self.assertIn("python3 -m unittest discover", result.stdout)
+        self.assertIn("Preview only", self.cli("build", "--system", "gradle", cwd=root).stdout)
+        for args in [("test",), ("test", "--system", "fake"), ("test", "--timeout", "0"),
+                     ("test", "--system", "gradle", "--run"), ("build", "touch ran")]:
+            self.assertNotEqual(self.cli(*args, input="RUN\n", cwd=root).returncode, 0)
+        self.assertFalse((root / "ran").exists())
+        self.assertEqual(self.server.gets, 0)
+
+    def test_task_approval_and_history(self):
+        root, state = self.workspace(), self.workspace()
+        self.gradle_fixture(root, 'echo "$@" > ran; exit 7')
+        self.assertEqual(self.run_task(root, "build", answer=b"no"), 0)
+        self.assertFalse((root / "ran").exists())
+        self.assertEqual(self.run_task(root, "build", state=state), 7)
+        self.assertEqual((root / "ran").read_text().strip(), "--no-daemon assemble")
+        self.assertEqual(self.cli("tasks", "--history", cwd=root, state=state).stdout, "")
+        self.assertEqual(self.run_task(root, "test", "--record", state=state), 7)
+        self.assertIn("gradle test exit 7", self.cli("tasks", "--history", cwd=root, state=state).stdout)
+        self.assertEqual(self.server.gets, 0)
+
+    def test_task_interrupt_and_timeout(self):
+        root = self.workspace()
+        self.gradle_fixture(root, "echo RUNNING; sleep 10")
+        self.assertEqual(self.run_task(root, "test", interrupt=True), 130)
+        self.assertEqual(self.run_task(root, "test", "--timeout", "1"), 124)
+
+    def test_real_python_task(self):
+        root = self.workspace()
+        (root / "pyproject.toml").touch()
+        (root / "tests").mkdir()
+        (root / "tests/test_example.py").write_text(
+            "import unittest, pathlib\nclass Example(unittest.TestCase):\n"
+            "    def test_example(self):\n        pathlib.Path('passed').touch()\n")
+        self.assertEqual(self.run_task(root, "test"), 0)
+        self.assertTrue((root / "passed").exists())
+        self.assertEqual(self.server.gets, 0)
 
     def test_model_switch(self):
         self.server.models.append({"name": "second"})

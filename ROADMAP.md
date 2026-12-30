@@ -45,9 +45,14 @@
 ## Controlled editing and execution
 
 - [x] 0.6 · Preview and approve one exact replacement, checkpoint local content and undo offline.
-- [ ] Support multi-file previews with per-file decisions and recovery.
+- [x] 0.7 · Preview edits across 2–8 existing files, approve a subset and undo by group.
+- [x] 0.9.1 · Create source files and optional parents with preview, explicit approval, no overwrite and guarded undo.
 - Separate read, edit, execution and network permissions. Require explicit grants.
-- Add isolated build and test runners with timeouts, audit logs and bounded retries.
+- [x] 0.8 · Detect Cargo, Gradle wrapper and Python tasks. Require explicit terminal approval for execution.
+- [x] 0.8 · Add process-group cancellation, timeouts and optional local result metadata.
+- [x] 0.9 · Capture limited diagnostics, approve single-file repair proposals, rerun and roll back failed attempts.
+- [x] 0.9 · Locate candidate files in failure logs, offer a choice for ambiguous results and support offline diagnosis.
+- [ ] Isolate execution and extend verification to multiple tasks.
 - Integrate GitHub pull requests with CI checks before merge.
 
 ## Shared engine and fleet
