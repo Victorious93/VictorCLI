@@ -59,6 +59,8 @@ impl Interrupt {
 const HELP: &str = "VictorCLI by Victorious
 Use victor or vl for any command.
   victor models list
+  victor tasks [--history]
+  victor build | test [--system cargo|gradle|python] [--run] [--timeout SECONDS] [--record]
   victor edit [--apply] FILE TASK
   victor edit [--apply] --files FILE FILE ... -- TASK
   victor checkpoints
@@ -80,7 +82,94 @@ fn clean(s: &str) -> String {
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
         .collect()
 }
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+fn project_task(words: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    use victor_core::tasks;
+    let action = words[0].as_str();
+    if action == "tasks" {
+        if words.len() == 1 {
+            let available = tasks::detect();
+            if available.is_empty() {
+                return Err("No supported tasks in this directory.".into());
+            }
+            for task in available {
+                writeln!(
+                    io::stdout(),
+                    "{} {}  {}",
+                    task.system,
+                    task.action,
+                    task.command()
+                )?;
+            }
+        } else if words == ["tasks", "--history"] {
+            for row in tasks::history()? {
+                writeln!(io::stdout(), "{row}")?;
+            }
+        } else {
+            return Err("Use tasks or tasks --history.".into());
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let (mut execute, mut log, mut seconds, mut system) = (false, false, 600u64, None);
+    let mut args = words[1..].iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--run" => execute = true,
+            "--record" => log = true,
+            "--timeout" => seconds = args.next().ok_or("Missing timeout")?.parse()?,
+            "--system" if system.is_none() => system = Some(args.next().ok_or("Missing system")?),
+            _ => return Err("Unexpected task option. Use victor --help.".into()),
+        }
+    }
+    if !(1..=3600).contains(&seconds) {
+        return Err("Timeout must be 1–3600 seconds.".into());
+    }
+    if log && !execute {
+        return Err("--record requires --run.".into());
+    }
+    let mut candidates = tasks::detect()
+        .into_iter()
+        .filter(|t| t.action == action && system.is_none_or(|s| s == t.system));
+    let task = candidates
+        .next()
+        .ok_or("No matching task. Check vl tasks in the project directory.")?;
+    if candidates.next().is_some() {
+        return Err("Multiple matching tasks. Choose --system cargo, gradle or python.".into());
+    }
+    let summary = format!(
+        "Directory {:?}\nCommand {}\nTimeout {seconds}s",
+        env::current_dir()?,
+        task.command()
+    );
+    if !execute {
+        writeln!(
+            io::stdout(),
+            "{summary}\nPreview only. Add --run to request execution."
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err("Execution requires a visible interactive terminal.".into());
+    }
+    eprintln!(
+        "{summary}\nProject code runs as your user with filesystem, environment and network access."
+    );
+    eprint!("Type RUN to execute: ");
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if answer.trim() != "RUN" {
+        eprintln!("Cancelled. No task started.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    flag::register(SIGINT, cancelled.clone())?;
+    flag::register(signal_hook::consts::SIGTERM, cancelled.clone())?;
+    let code = tasks::execute(task, std::time::Duration::from_secs(seconds), log, || {
+        cancelled.load(Ordering::SeqCst)
+    })?;
+    Ok(ExitCode::from(code))
+}
+fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1).peekable();
     let mut model = env::var("VICTOR_MODEL").ok();
     let mut stream = None;
@@ -90,11 +179,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         match arg.as_str() {
             "-h" | "--help" => {
                 writeln!(io::stdout(), "{HELP}")?;
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             "--version" => {
                 writeln!(io::stdout(), "victor {}", env!("CARGO_PKG_VERSION"))?;
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             "--model" => {
                 args.next();
@@ -115,6 +204,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let words: Vec<_> = args.collect();
+    if !literal
+        && !pipe
+        && matches!(
+            words.first().map(String::as_str),
+            Some("tasks" | "build" | "test")
+        )
+    {
+        return project_task(&words);
+    }
     use victor_core::sessions::{self, Saved};
     let mut saved = None;
     if !literal && !pipe {
@@ -148,7 +246,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
         if let Some(output) = result {
             write!(io::stdout(), "{}", clean(&output))?;
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
     }
     let client = Ollama::new(
@@ -207,7 +305,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             for change in changes {
                 write!(io::stdout(), "{}", change.preview())?;
             }
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
         let mut err = io::stderr().lock();
         if !err.is_terminal() {
@@ -225,13 +323,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     "n" | "N" | "no" | "" => {}
                     _ => {
                         writeln!(err, "Cancelled. No files written.")?;
-                        return Ok(());
+                        return Ok(ExitCode::SUCCESS);
                     }
                 }
             }
             if selected.is_empty() {
                 writeln!(err, "No files selected.")?;
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             changes = selected;
         }
@@ -248,7 +346,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             writeln!(err, "Cancelled. No changes written.")?;
         }
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     if !literal && !pipe && words == ["models", "list"] {
         let models = client.models()?;
@@ -258,7 +356,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         for m in models {
             writeln!(io::stdout(), "{}", clean(&m))?
         }
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     let mut prompt = words.join(" ");
     let command = words.first().map(String::as_str);
@@ -314,7 +412,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
         if preview {
             writeln!(io::stdout(), "{}", clean(&plan.prompt))?;
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
         if !yes {
             if !io::stdin().is_terminal() {
@@ -327,7 +425,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let mut response = String::new();
             io::stdin().read_line(&mut response)?;
             if !matches!(response.trim(), "y" | "Y" | "yes") {
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
         }
         prompt = plan.prompt;
@@ -352,11 +450,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let interrupt = Interrupt::install()?;
     if pipe || (!resume && !words.is_empty() && words != ["chat"]) {
-        return interrupt.reply(
-            &mut session,
-            &prompt,
-            stream.unwrap_or_else(|| io::stdout().is_terminal()),
-        );
+        return interrupt
+            .reply(
+                &mut session,
+                &prompt,
+                stream.unwrap_or_else(|| io::stdout().is_terminal()),
+            )
+            .map(|_| ExitCode::SUCCESS);
     }
     eprintln!("VictorCLI · {} · /clear · /exit", clean(session.model()));
     loop {
@@ -390,11 +490,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 pub fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e)
             if e.downcast_ref::<io::Error>()
                 .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe) =>

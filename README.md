@@ -39,7 +39,7 @@ vl checkpoints
 
 The first command only previews a proposal. The second generates a fresh proposal.
 Review the escaped removed and added lines in the terminal, then type **APPLY**
-to accept that specific change. Any other answer cancels. The CLI does not stage
+to accept that specific change. Any other answer cancels. The edit command does not stage
 changes, execute generated commands or run tests. Check the result with `vl diff`.
 
 Use `vl undo ID` to preview the inverse change and `vl undo --apply ID` to confirm
@@ -81,6 +81,44 @@ it. If a write fails, it attempts to reverse earlier writes in reverse order.
 After an interruption, undo skips files already matching their original state
 and refuses to overwrite unrelated changes. If rollback reports a conflict,
 inspect the affected files and the checkpoint before continuing.
+
+## Preview and run project tasks
+
+Run from the project root. These commands work without Ollama.
+
+```bash
+vl tasks
+vl build
+vl test --system cargo
+vl test --run --timeout 300 --record
+vl tasks --history
+```
+
+`build` and `test` only preview the command unless you add `--run` and type
+**RUN** in a terminal. Check the directory and command before approving.
+No arbitrary shell arguments or model-generated commands are accepted.
+**Use trusted projects only.** Project scripts, plugins and tests run as your
+user, inherit your environment and can write files and access the network.
+This is not a sandbox. The runner passes no interactive input to the child.
+
+| System | Detected by | Build | Test |
+| --- | --- | --- | --- |
+| cargo | Cargo.toml | cargo build | cargo test |
+| gradle | gradlew plus Gradle settings or build file | ./gradlew --no-daemon assemble | ./gradlew --no-daemon test |
+| python | pyproject.toml, setup.py, setup.cfg, requirements.txt or pytest.ini | unavailable | python3 -m unittest discover |
+
+Cargo adds `--locked` when Cargo.lock exists. Gradle requires an executable
+wrapper. Python selects `-m pytest` with pytest.ini, otherwise it uses unittest
+and starts in tests/ if present. Verify the test count in the output.
+When multiple systems match, choose one with `--system cargo`, `--system gradle`
+or `--system python`. Use `vl -- test ...` for an ordinary AI prompt.
+
+The default timeout is 600 seconds, adjustable from 1 to 3600. Ctrl+C and
+timeouts terminate the task process group and return 130 or 124 respectively.
+Detached services can outlive the group. Ordinary completion preserves the
+child exit status. Output goes to your terminal. Optional `--record` stores
+only timestamp (Unix milliseconds), system, task, exit code and duration as
+private .run filenames beside saved sessions. History shows the last 30 entries.
 
 ## Navigate locally
 

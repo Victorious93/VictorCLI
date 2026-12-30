@@ -48,7 +48,9 @@
 - [x] 0.7 · Preview edits across 2–8 existing files, approve a subset and undo by group.
 - [ ] Support new files with explicit approval and collision-safe creation.
 - Separate read, edit, execution and network permissions. Require explicit grants.
-- Add isolated build and test runners with timeouts, audit logs and bounded retries.
+- [x] 0.8 · Detect Cargo, Gradle wrapper and Python tasks. Require explicit terminal approval for execution.
+- [x] 0.8 · Add process-group cancellation, timeouts and optional local result metadata.
+- [ ] Isolate execution, analyze build failures and support bounded repair attempts.
 - Integrate GitHub pull requests with CI checks before merge.
 
 ## Shared engine and fleet
