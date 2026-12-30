@@ -54,6 +54,34 @@ beside saved sessions. It contains both file versions. Keep this directory priva
 - Atomic replacement preserves ordinary permission bits. It can change ownership
   metadata such as group, ACLs or extended attributes. Use ordinary source files.
 
+## Review several edits together
+
+Choose two to eight existing source files and separate the shared instruction
+from the paths with `--`. Quote paths containing spaces.
+
+```bash
+vl edit --files src/client.rs tests/client.rs -- "Rename retry_delay to backoff_delay"
+victor edit --apply --files src/client.rs tests/client.rs -- "Rename retry_delay to backoff_delay"
+```
+
+Both commands send each selected file to the configured local Ollama server in a
+separate request. The model sees one file at a time. Every file must have a
+valid, unique replacement before selection starts. A fresh run generates new
+proposals. Preview without `--apply` makes no writes.
+
+With `--apply`, use **y** to include a proposal, **n** or Enter to skip it,
+and **q** to cancel the batch. Review the selected changes together, then
+type **APPLY**. Check that skipped changes do not leave callers out of sync.
+One checkpoint covers exactly the approved files. Use `vl checkpoints` to
+find the ID, then `vl undo ID` to preview or `vl undo --apply ID` to restore.
+
+Each file is replaced atomically, but a batch spans multiple writes. VictorCLI
+checks all selected files before starting and each file again before replacing
+it. If a write fails, it attempts to reverse earlier writes in reverse order.
+After an interruption, undo skips files already matching their original state
+and refuses to overwrite unrelated changes. If rollback reports a conflict,
+inspect the affected files and the checkpoint before continuing.
+
 ## Navigate locally
 
 These commands do not contact Ollama. Git commands require a trusted checkout.
