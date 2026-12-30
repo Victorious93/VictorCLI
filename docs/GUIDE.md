@@ -20,6 +20,9 @@ nothing edits files or runs model suggestions.
 | 2026-12-29 | Termux/VictorSuite gets a separate Bionic build (`aarch64-linux-android`, API 24) | Termux runs Android's libc, not glibc. API 24 is Termux's Android 7 minimum. |
 | 2026-12-29 | ARM64 tests run on GitHub's native `ubuntu-24.04-arm` runner | Real hardware instead of emulation; the full suite runs against both the glibc debug build and the static release build. |
 | 2026-12-29 | The Android build is started inside the `termux/termux-docker:aarch64` image | Checks that the binary loads under Bionic. It is a smoke test only: no model is reached. |
+| 2026-12-30 | The `.deb` wraps the static musl binaries and is built with plain `dpkg-deb` | No library dependencies, so one package per architecture runs on any Debian release, Ubuntu and VictorLinux. No extra packaging tool to install. |
+| 2026-12-30 | The Arch package is a local `PKGBUILD` that compiles the checkout it sits in | Follows Arch's Rust packaging steps (`cargo fetch --locked`, `--frozen` build, test suite in `check()`). It needs no release tag; an AUR or tagged source can come later. |
+| 2026-12-30 | Package name `victor-cli`, commands `/usr/bin/victor` and `/usr/bin/vl` | Matches the crate name. CI prints any Debian stable package that also ships those paths. |
 
 ## CI jobs
 
@@ -28,6 +31,8 @@ nothing edits files or runs model suggestions.
 - `linux-arm64`: native ARM64 suite (debug), static ARM64 release build, full suite again, artifact `victorcli-aarch64-linux`.
 - `android-arm64`: Bionic release build with the runner's NDK, artifact `victorcli-aarch64-android`.
 - `termux-smoke`: runs `victor --version`, `vl --help` and a no-server `models list` inside Termux's Docker image.
+- The two static Linux jobs also build `victor-cli_VERSION_ARCH.deb`, install it in `debian:stable`, run both commands, purge it and check that nothing is left. Artifacts `victorcli-deb-amd64` and `victorcli-deb-arm64`.
+- `arch-package`: `packaging/check-versions.sh`, then `makepkg` as an unprivileged user in `archlinux:base-devel` (builds, runs the suite in `check()`), then `pacman -U`, run, `pacman -R`. Artifact `victorcli-arch-x86_64`.
 
 Each artifact holds `victor`, `vl` and `SHA256SUMS`. Artifacts are CI
 downloads, not releases. Publishing a release is the owner's decision.
@@ -40,10 +45,25 @@ suite runs against any build directory.
 - 0.1 to 0.4 merged (chat, planning, streaming, Git review).
 - ARM64, static Linux and Termux builds: in CI. Not yet run on a real phone,
   Raspberry Pi or the owner's PC with a live Ollama model.
-- Next packaging steps: Debian `.deb` (amd64 and arm64) with an install test,
-  then an Arch `PKGBUILD` checked with `makepkg`. Repository navigation is
-  being built on `feat/navigation-sessions`.
-- No license file yet. Packages need one before they are shared.
+- 0.5.0 navigation and chat snapshots merged (#6).
+- Debian and Arch packages: in CI (see above). Not installed on the owner's PC yet.
+- No license file yet. The packages say "no license chosen, all rights
+  reserved" until one is added. Choose one before sharing packages.
+
+## Shipping in VictorLinux (not done here)
+
+VictorLinux (Victorious93/VictorLinux) builds Debian-based images and already
+packages its own files as `.deb`s. To include VictorCLI it would need:
+
+1. A build step that downloads `victorcli-deb-amd64` (and `-arm64` for ARM
+   images) from a green VictorCLI run, checks its SHA-256, and installs it
+   into the image with `apt-get install ./victor-cli_*.deb`. Later this can
+   come from a signed apt repository with the rest of VictorLinux.
+2. Ollama in the image (or a documented install step), since VictorCLI only
+   talks to a local Ollama on 127.0.0.1:11434.
+3. A boot or install test that runs `victor --version`.
+
+No VictorLinux change is made from this repository.
 
 ## Try a CI build
 

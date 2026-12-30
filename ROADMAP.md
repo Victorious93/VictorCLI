@@ -25,12 +25,14 @@
 - [x] Preview numbered patches offline, filter by path and confirm before inference
 - [x] Test first-parent merges, staged isolation and index preservation
 
-## 0.5 · Builds for every device
+## Builds and packages
 
 - [x] Static x86_64 and ARM64 Linux binaries, tested in CI on both architectures
 - [x] Termux/VictorSuite Android build with a smoke test in Termux's Docker image
-- [ ] Debian packages for amd64 and arm64 with an install test
-- [ ] Arch PKGBUILD checked with makepkg
+- [x] Debian packages for amd64 and arm64, installed and removed on Debian stable in CI
+- [x] Arch PKGBUILD built, tested, installed and removed with makepkg and pacman in CI
+- [ ] Ship the Debian package in VictorLinux images
+- [ ] Choose a license before sharing packages
 - [ ] Run on a real phone, Raspberry Pi and the target PC
 
 ## Next · Repository navigation

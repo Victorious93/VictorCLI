@@ -157,11 +157,32 @@ server actually runs inference. Use a trusted Ollama installation. For strict
 local use, set [OLLAMA_NO_CLOUD=1](https://docs.ollama.com/faq) on the **server**
 and restart Ollama before sharing private code.
 
-## Builds
+## Builds and packages
 
 CI produces static `victor` and `vl` binaries for x86_64 and ARM64 Linux and
-an Android build for Termux, each with `SHA256SUMS`. See the
+an Android build for Termux, each with `SHA256SUMS`, plus Debian packages
+(amd64, arm64) and an Arch package (x86_64). See the
 [living guide](docs/GUIDE.md) for what each build is tested with.
+
+Debian, Ubuntu or VictorLinux, from a downloaded CI artifact:
+
+```bash
+sudo apt install ./victor-cli_*_amd64.deb
+```
+
+Arch, built from this checkout:
+
+```bash
+cd packaging/arch && makepkg -si
+```
+
+To build a `.deb` yourself, build the static binaries first:
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+cargo build --locked --release --target x86_64-unknown-linux-musl
+packaging/debian/build-deb.sh target/x86_64-unknown-linux-musl/release dist
+```
 
 ## Development
 
