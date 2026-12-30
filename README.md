@@ -159,23 +159,31 @@ vl fix
 vl fix --run
 vl fix --build --run
 vl fix --file src/lib.rs --run --attempts 2
+vl fix --file src/client.rs --file src/server.rs --run
 victor fix --build --system gradle --file app/src/main/java/example/Main.kt --run
 ```
 
 1. Type **RUN** to execute the selected test task (or build with `--build`).
    If it succeeds, the command ends without contacting Ollama.
 2. On failure, inspect the escaped tail of combined output (up to 3,000 bytes).
-   If several workspace files match, select a number or press Enter to cancel.
+   If several workspace files match, select numbers like `1,3` or press Enter to cancel.
    If none match, retry with `--file PATH`. Check the selected path carefully.
    A file mentioned by the compiler or test runner may only be a caller.
-   Type **SEND** only if that text and the complete target file are safe to
+   Type **SEND** only if that text and all selected files are safe to
    share with your Ollama server. Logs can include credentials. Each retry
    also includes excerpts from prior failed proposals.
-3. Inspect the exact replacement. Type **APPLY** to checkpoint, write and
+3. Inspect every replacement. Type **APPLY** to checkpoint, write and
    rerun the same command. Reject suggestions that merely weaken tests.
 4. A successful rerun keeps the edit. A failed rerun triggers offline rollback
-   of the target file if its content and mode still match the applied edit.
+   of the group. A conflicting change stops rollback to protect newer work.
    If rollback stops, inspect the printed checkpoint with `vl undo ID`.
+
+For related changes, repeat `--file` for up to eight distinct files. Each
+attempt sends one combined request of at most 64 KiB. The model must provide
+one exact replacement per file, in order. If any replacement is invalid,
+nothing is written. Review the group together before typing **APPLY**.
+Use the single checkpoint ID to undo the group. Publication uses separate
+file writes, so avoid concurrent edits.
 
 Default is one proposal. Set `--attempts` from 1 to 3. A repeated failed patch,
 missing diagnostics, invalid proposal, cancellation or exit code 124 or higher
@@ -198,7 +206,7 @@ against the first 20,000 entries of the filtered workspace scan. Paths outside
 the workspace, ignored paths and symlinks are excluded. A match identifies
 a reported location, not a verified cause or permission to edit. Automatic
 repair uses the same matching logic on the final 3,000 bytes and keeps the
-selected file fixed throughout retries. Use `vl -- diagnose` for a chat prompt.
+selected files fixed throughout retries. Use `vl -- diagnose` for a chat prompt.
 
 ## Navigate locally
 

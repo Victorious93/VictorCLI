@@ -49,6 +49,16 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({"done": True, "message": {"role": "assistant",
                                                   "content": json.dumps(item)}})
             return
+        if task.startswith("Return only a JSON array"):
+            edits = [{"old": "main()", "new": "start()"} for _ in range(2)]
+            if "INCOMPLETE_GROUP" in task:
+                edits.pop()
+            if "BAD_SECOND" in task:
+                edits[1]["old"] = "not present"
+            if "EXTRA_PATH" in task:
+                edits[1]["path"] = "unexpected.kt"
+            self.reply({"done": True, "message": {"role": "assistant", "content": json.dumps(edits)}})
+            return
         if task.startswith("Return only a JSON object"):
             edit = {"old": "main()", "new": "start()"}
             if "Try a different fix" in task and "REPEAT" not in task:
@@ -720,6 +730,53 @@ class Cli(unittest.TestCase):
         self.gradle_fixture(root, 'echo "../outside.rs:5:2"; exit 7')
         self.assertEqual(self.run_task(root, "fix"), 7)
         self.assertEqual(self.server.gets, 0)
+
+    def test_fix_pair_python(self):
+        root, state = self.workspace(), self.workspace()
+        (root / "pyproject.toml").touch()
+        (root / "test_pair.py").write_text(
+            "import unittest, app, helper\nclass Pair(unittest.TestCase):\n"
+            "    def test_start(self):\n        self.assertEqual(app.start()+helper.start(), 7)\n")
+        paths = [root/"app.py", root/"helper.py"]
+        for path, n in zip(paths, [3, 4]):
+            path.write_text(f"def main(): return {n}\n")
+        result = self.run_task(root, "fix", "--file", "app.py", "--file", "helper.py",
+                               state=state, answer=b"RUN\nSEND\nAPPLY")
+        self.assertEqual(result, 0)
+        self.assertEqual(len(self.server.calls), 1)
+        prompt = self.server.calls[0]["messages"][0]["content"]
+        self.assertIn("return 3", prompt)
+        self.assertIn("return 4", prompt)
+        saved, = state.rglob("*.edit")
+        self.assertEqual(len(json.loads(saved.read_text())), 2)
+        self.assertTrue(all("def start()" in p.read_text() for p in paths))
+        self.assertEqual(self.approve(root, state, "undo", "--apply", saved.stem), 0)
+        self.assertTrue(all("def main()" in p.read_text() for p in paths))
+
+    def test_fix_pair_rollback(self):
+        root, state, _, a, b = self.group()
+        original = [p.read_bytes() for p in (a, b)]
+        self.gradle_fixture(root, 'echo "first.kt:1:1"; echo "src/main.kt:1:1"; exit 7')
+        result = self.run_task(root, "fix", state=state, answer=b"RUN\n1,2\nSEND\nAPPLY")
+        self.assertEqual(result, 7)
+        self.assertEqual(len(list(state.rglob("*.edit"))), 2)
+        self.assertEqual([p.read_bytes() for p in (a, b)], original)
+
+    def test_fix_pair_invalid(self):
+        root, state, _, a, b = self.group()
+        original = [p.read_bytes() for p in (a, b)]
+        args = ["fix", "--file", "first.kt", "--file"]
+        self.gradle_fixture(root, "echo INCOMPLETE_GROUP; exit 4")
+        for path in ["first.kt", "../bad.kt"]:
+            self.assertNotEqual(self.cli(*args, path, cwd=root).returncode, 0)
+        self.assertEqual(self.server.gets, 0)
+        for tag in ["INCOMPLETE_GROUP", "BAD_SECOND", "EXTRA_PATH"]:
+            self.gradle_fixture(root, f"echo {tag}; exit 4")
+            code = self.run_task(root, *args, "src/main.kt", state=state,
+                                 answer=b"RUN\nSEND\nAPPLY")
+            self.assertNotEqual(code, 0)
+        self.assertFalse(list(state.rglob("*.edit")))
+        self.assertEqual([p.read_bytes() for p in (a, b)], original)
 
     def test_fix_real_python(self):
         root, state = self.workspace(), self.workspace()

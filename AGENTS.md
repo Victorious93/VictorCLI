@@ -57,7 +57,7 @@ Handoff: when a ChatGPT draft needs hardening, tests, or review, add it as a Cla
 
 ## Roadmap / Status
 
-Current version on main as of 30 December 2026: 0.9.1. Check recent commits and open pull requests before picking up a task.
+0.9.2 adds grouped repairs to the 0.9.1 baseline. Check recent commits and open pull requests before picking up a task.
 
 Open items that need the project owner:
 - [ ] Choose a license before sharing packages. No license has been chosen.
@@ -69,6 +69,16 @@ Further planned work in [ROADMAP.md](ROADMAP.md):
 - [ ] Test ARM64 VictorSuite packaging and VictorLinux installation.
 - [ ] Expose optional scoped tools to DroidCommand AI and VictorBots, after adding authenticated fleet pairing, revocation and per-device permissions for remote execution.
 - [ ] Evaluate MCP, parallel agents and training exports with explicit consent.
+
+- [ ] Claude review requested for grouped repairs with real Ollama models and Android Gradle diagnostics.
+
+### Fleet Guide update · 2026-12-30
+
+[Certain] VictorCLI 0.9.2 supports `vl fix --file src/client.rs --file src/server.rs --run`.
+Choose up to eight files, or select reported locations with comma-separated numbers.
+RUN approves execution. SEND shares all selected files and diagnostics in one
+local request. APPLY writes the reviewed group and retests. Inspect the checkpoint
+before manual recovery if a newer edit prevents automatic rollback.
 
 ### VictorCLI behavior, decisions and builds
 
@@ -179,6 +189,8 @@ python3 tests/cli.py -v
 ```
 
 ## Changelog
+
+- 2026-12-30 · Victorious added coordinated repairs with one approval, checkpoint and verification run per group. Follow-up review covers real inference and Gradle diagnostics.
 
 - 2026-12-30: Claude: added the hand-run `Draft release` workflow (copies a green CI run's packages into a draft release; the owner publishes). Needed so VictorLinux can pin a `.deb` that does not expire. No code change.
 - 2026-12-30: Victorious added this AGENTS.md and moved the existing developer and build guide here from `docs/GUIDE.md`. Corrected the outdated introduction about editing and execution. Documentation only.
