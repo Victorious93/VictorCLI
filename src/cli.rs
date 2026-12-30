@@ -60,6 +60,7 @@ const HELP: &str = "VictorCLI by Victorious
 Use victor or vl for any command.
   victor models list
   victor edit [--apply] FILE TASK
+  victor edit [--apply] --files FILE FILE ... -- TASK
   victor checkpoints
   victor undo [--apply] ID
   victor search TEXT
@@ -162,31 +163,87 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if apply && !io::stdin().is_terminal() {
             return Err("Applying changes requires a terminal.".into());
         }
-        let change = match (words[0].as_str(), args) {
+        let mut changes = match (words[0].as_str(), args) {
+            ("edit", [flag, rest @ ..]) if flag == "--files" => {
+                let split = rest
+                    .iter()
+                    .position(|s| s == "--")
+                    .ok_or("Use --files A B -- TASK")?;
+                let paths = &rest[..split];
+                let task = rest[split + 1..].join(" ");
+                if !(2..=8).contains(&paths.len()) {
+                    return Err("Select 2 to 8 files.".into());
+                }
+                let mut seen = std::collections::HashSet::new();
+                let mut pending = Vec::new();
+                for path in paths {
+                    if !seen.insert(std::path::Path::new(path)) {
+                        return Err("Duplicate edit path.".into());
+                    }
+                    pending.push(Change::prepare(path, &task)?);
+                }
+                let mut session = client.session(model.as_deref())?;
+                let mut proposals = Vec::new();
+                for (mut change, prompt) in pending {
+                    session.clear();
+                    let answer = session.ask(&prompt)?;
+                    change
+                        .propose(&answer)
+                        .map_err(|e| format!("{:?}: {e}", change.path()))?;
+                    proposals.push(change);
+                }
+                proposals
+            }
             ("edit", [path, task @ ..]) if !task.is_empty() => {
                 let (mut change, prompt) = Change::prepare(path, &task.join(" "))?;
                 let answer = client.session(model.as_deref())?.ask(&prompt)?;
                 change.propose(&answer)?;
-                change
+                vec![change]
             }
-            ("undo", [id]) => Change::undo(id)?,
+            ("undo", [id]) => Change::undo_group(id)?,
             _ => return Err("Use edit [--apply] FILE TASK or undo [--apply] ID.".into()),
         };
-        let diff = change.preview();
         if !apply {
-            write!(io::stdout(), "{diff}")?;
+            for change in changes {
+                write!(io::stdout(), "{}", change.preview())?;
+            }
             return Ok(());
         }
         let mut err = io::stderr().lock();
         if !err.is_terminal() {
             return Err("Review requires a visible terminal on stderr.".into());
         }
-        write!(err, "{diff}Type APPLY to write this change: ")?;
+        if changes.len() > 1 && words[0] == "edit" {
+            let mut selected = Vec::new();
+            for change in changes {
+                write!(err, "{}Include this file? [y/N/q] ", change.preview())?;
+                err.flush()?;
+                let mut line = String::new();
+                io::stdin().read_line(&mut line)?;
+                match line.trim() {
+                    "y" | "Y" | "yes" => selected.push(change),
+                    "n" | "N" | "no" | "" => {}
+                    _ => {
+                        writeln!(err, "Cancelled. No files written.")?;
+                        return Ok(());
+                    }
+                }
+            }
+            if selected.is_empty() {
+                writeln!(err, "No files selected.")?;
+                return Ok(());
+            }
+            changes = selected;
+        }
+        for c in &changes {
+            write!(err, "{}", c.preview())?;
+        }
+        write!(err, "Type APPLY to write {} file(s): ", changes.len())?;
         err.flush()?;
         let mut answer = String::new();
         io::stdin().read_line(&mut answer)?;
         if answer.trim() == "APPLY" {
-            let id = change.apply()?;
+            let id = Change::apply_group(&changes)?;
             writeln!(err, "Applied. Undo with vl undo --apply {id}")?;
         } else {
             writeln!(err, "Cancelled. No changes written.")?;

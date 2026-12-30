@@ -429,7 +429,7 @@ class Cli(unittest.TestCase):
         file.write_text("{}")
         self.assertNotEqual(self.cli("history", "demo", cwd=root, state=state).returncode, 0)
 
-    def approve(self, root, state, *args, answer=b"APPLY", before=None):
+    def approve(self, root, state, *args, answer=b"APPLY", before=None, choices=b""):
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
@@ -437,6 +437,8 @@ class Cli(unittest.TestCase):
                                 env={"VICTOR_PORT": str(self.server.server_port),
                                      "XDG_STATE_HOME": str(state)})
         try:
+            if choices:
+                os.write(master, choices)
             data = b""
             while b"Type APPLY" not in data:
                 self.assertTrue(select.select([master], [], [], 5)[0], data)
@@ -449,6 +451,80 @@ class Cli(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+
+    def group(self):
+        root, state = self.workspace(), self.workspace()
+        args = ["edit", "--apply", "--files", "first.kt", "src/main.kt", "--", "rename"]
+        first, second = root/"first.kt", root/"src/main.kt"
+        first.write_text("// existing work\nfun first() = main()\n")
+        return root, state, args, first, second
+
+    def test_group_select(self):
+        root, state, args, a, b = self.group()
+        initial = b.read_bytes()
+        preview = self.cli("edit", *args[2:], cwd=root, state=state)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual(preview.stdout.count("start()"), 2)
+        self.assertFalse(list(state.rglob("*.edit")))
+        self.assertEqual(self.approve(root, state, *args, choices=b"y\nn\n"), 0)
+        self.assertIn("start()", a.read_text())
+        self.assertEqual(b.read_bytes(), initial)
+        self.assertTrue(all(len(c["messages"]) == 1 for c in self.server.calls))
+        saved, = state.rglob("*.edit")
+        self.assertNotIn("src/main.kt", saved.read_text())
+
+    def test_group_undo(self):
+        root, state, args, a, b = self.group()
+        initial = [p.read_bytes() for p in (a, b)]
+        self.assertEqual(self.approve(root, state, *args, choices=b"y\ny\n"), 0)
+        checkpoint, = state.rglob("*.edit")
+        self.assertEqual(len(json.loads(checkpoint.read_text())), 2)
+        self.assertTrue(all("start()" in p.read_text() for p in (a, b)))
+        gets = self.server.gets
+        self.assertEqual(self.approve(root, state, "undo", "--apply", checkpoint.stem), 0)
+        self.assertEqual([p.read_bytes() for p in (a, b)], initial)
+        self.assertEqual(self.server.gets, gets)
+
+    def test_group_partial_recovery(self):
+        root, state, args, a, b = self.group()
+        original = [p.read_bytes() for p in (a, b)]
+        self.assertEqual(self.approve(root, state, *args, choices=b"y\ny\n"), 0)
+        checkpoint, = state.rglob("*.edit")
+        b.write_text("independent edit")
+        self.assertNotEqual(self.cli("undo", checkpoint.stem, cwd=root, state=state).returncode, 0)
+        # Simulate an interrupted group with only the first file replaced.
+        b.write_bytes(original[1])
+        preview = self.cli("undo", checkpoint.stem, cwd=root, state=state)
+        self.assertNotIn("src/main.kt", preview.stdout)
+        self.assertEqual(self.approve(root, state, "undo", "--apply", checkpoint.stem), 0)
+        self.assertEqual([p.read_bytes() for p in (a, b)], original)
+
+    def test_group_reject_before_writes(self):
+        root, state, args, a, b = self.group()
+        initial = a.read_bytes()
+        for paths in [["first.kt", "first.kt"], ["first.kt", "../bad.kt"], ["first.kt"]]:
+            result = self.cli("edit", "--files", *paths, "--", "rename", cwd=root)
+            self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.server.gets, 0)
+        self.assertEqual(self.approve(root, state, *args, choices=b"y\ny\n", answer=b"no"), 0)
+        self.assertNotEqual(self.approve(root, state, *args, choices=b"y\ny\n",
+                            before=lambda: b.write_text("other work")), 0)
+        self.assertEqual(a.read_bytes(), initial)
+        self.assertEqual(b.read_text(), "other work")
+        self.assertFalse(list(state.rglob("*.edit")))
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses directory permissions")
+    def test_group_write_failure_rolls_back(self):
+        root, state, args, a, b = self.group()
+        initial = [p.read_bytes() for p in (a, b)]
+        b.parent.chmod(0o555)
+        try:
+            self.assertNotEqual(self.approve(root, state, *args, choices=b"y\ny\n"), 0)
+        finally:
+            b.parent.chmod(0o755)
+        self.assertEqual([p.read_bytes() for p in (a, b)], initial)
+        self.assertEqual(len(list(state.rglob("*.edit"))), 1)
+        self.assertFalse(list(root.rglob(".victor-*.tmp")))
 
     def test_edit_checkpoint(self):
         root, state = self.workspace(), self.workspace()

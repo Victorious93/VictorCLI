@@ -45,7 +45,8 @@
 ## Controlled editing and execution
 
 - [x] 0.6 · Preview and approve one exact replacement, checkpoint local content and undo offline.
-- [ ] Support multi-file previews with per-file decisions and recovery.
+- [x] 0.7 · Preview edits across 2–8 existing files, approve a subset and undo by group.
+- [ ] Support new files with explicit approval and collision-safe creation.
 - Separate read, edit, execution and network permissions. Require explicit grants.
 - Add isolated build and test runners with timeouts, audit logs and bounded retries.
 - Integrate GitHub pull requests with CI checks before merge.

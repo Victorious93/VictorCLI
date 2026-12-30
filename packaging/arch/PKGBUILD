@@ -2,7 +2,7 @@
 # Builds VictorCLI from the repository checkout that contains this file.
 # From packaging/arch run: makepkg -si
 pkgname=victor-cli
-pkgver=0.6.0
+pkgver=0.7.0
 pkgrel=1
 pkgdesc='VictorCLI terminal coding assistant for local Ollama models'
 arch=('x86_64' 'aarch64')
