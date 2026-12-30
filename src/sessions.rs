@@ -9,11 +9,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn private(meta: &fs::Metadata) -> bool {
+pub(crate) fn private(meta: &fs::Metadata) -> bool {
     meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o077 == 0
 }
 
-fn directory(create: bool) -> Result<PathBuf> {
+pub(crate) fn directory(create: bool) -> Result<PathBuf> {
     let base = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())

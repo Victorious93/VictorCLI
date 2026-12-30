@@ -42,6 +42,13 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.calls.append(data)
         task = data["messages"][-1]["content"]
+        if task.startswith("Return only a JSON object"):
+            edit = {"old": "main()", "new": "start()"}
+            if task.endswith("extra-path"):
+                edit["path"] = "other.kt"
+            text = "invalid" if task.endswith("bad-json") else json.dumps(edit)
+            self.reply({"done": True, "message": {"role": "assistant", "content": text}})
+            return
         if data["stream"] or task == "silent":
             def frame(text, done=False, role="assistant"):
                 return (json.dumps({"done": done, "message": {"role": role, "content": text}},
@@ -421,6 +428,75 @@ class Cli(unittest.TestCase):
             self.assertNotEqual(self.cli("history", name, cwd=root, state=state).returncode, 0)
         file.write_text("{}")
         self.assertNotEqual(self.cli("history", "demo", cwd=root, state=state).returncode, 0)
+
+    def approve(self, root, state, *args, answer=b"APPLY", before=None):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        proc = subprocess.Popen([self.binary, *args], cwd=root, stdin=slave, stderr=slave,
+                                env={"VICTOR_PORT": str(self.server.server_port),
+                                     "XDG_STATE_HOME": str(state)})
+        try:
+            data = b""
+            while b"Type APPLY" not in data:
+                self.assertTrue(select.select([master], [], [], 5)[0], data)
+                data += os.read(master, 4096)
+            if before:
+                before()
+            os.write(master, answer+b"\n")
+            return proc.wait(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_edit_checkpoint(self):
+        root, state = self.workspace(), self.workspace()
+        file = root / "src/main.kt"
+        file.chmod(0o750)
+        original = "// unsaved work\nfun main() = Unit\n"
+        file.write_text(original)
+        args = ["edit", "--apply", "src/main.kt", "rename"]
+        preview = self.cli("edit", "src/main.kt", "rename", cwd=root, state=state)
+        self.assertIn("start()", preview.stdout, preview.stderr)
+        self.assertEqual(self.approve(root, state, *args, answer=b"no"), 0)
+        self.assertEqual(file.read_text(), original)
+        self.assertFalse(list(state.rglob("*.edit")))
+        self.assertEqual(self.approve(root, state, *args), 0)
+        self.assertEqual(file.read_text(), original.replace("main()", "start()"))
+        self.assertEqual(file.stat().st_mode & 0o777, 0o750)
+        checkpoint, = state.rglob("*.edit")
+        self.assertEqual(self.cli("checkpoints", cwd=root, state=state).stdout.strip(), checkpoint.stem)
+        self.assertEqual(checkpoint.stat().st_mode & 0o777, 0o600)
+        gets = self.server.gets
+        self.assertEqual(self.approve(root, state, "undo", "--apply", checkpoint.stem), 0)
+        self.assertEqual(file.read_text(), original)
+        self.assertEqual(self.server.gets, gets)
+        file.write_text("later")
+        self.assertNotEqual(self.cli("undo", checkpoint.stem, cwd=root, state=state).returncode, 0)
+
+    def test_edit_stale(self):
+        root = self.workspace()
+        file = root / "src/main.kt"
+        code = self.approve(root, self.workspace(), "edit", "--apply", "src/main.kt",
+                            "rename", before=lambda: file.write_text("concurrent change"))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(file.read_text(), "concurrent change")
+
+    def test_edit_rejected(self):
+        root = self.workspace()
+        file = root / "src/main.kt"
+        (root / "linked.kt").symlink_to(file)
+        for path in ["../main.kt", "linked.kt", "/etc/passwd"]:
+            self.assertNotEqual(self.cli("edit", path, "rename", cwd=root).returncode, 0)
+        self.assertNotEqual(self.cli("edit", "--apply", "src/main.kt", "rename",
+                                     input="APPLY\n", cwd=root).returncode, 0)
+        self.assertEqual(self.server.gets, 0)
+        for instruction in ["bad-json", "extra-path"]:
+            self.assertNotEqual(self.cli("edit", "src/main.kt", instruction, cwd=root).returncode, 0)
+        file.write_text("main() main()")
+        self.assertNotEqual(self.cli("edit", "src/main.kt", "rename", cwd=root).returncode, 0)
+        self.assertEqual(file.read_text(), "main() main()")
 
     def test_model_switch(self):
         self.server.models.append({"name": "second"})

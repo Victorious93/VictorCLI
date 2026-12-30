@@ -59,6 +59,9 @@ impl Interrupt {
 const HELP: &str = "VictorCLI by Victorious
 Use victor or vl for any command.
   victor models list
+  victor edit [--apply] FILE TASK
+  victor checkpoints
+  victor undo [--apply] ID
   victor search TEXT
   victor status | diff [--staged]
   victor sessions | history NAME | resume NAME
@@ -115,6 +118,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut saved = None;
     if !literal && !pipe {
         let result = match words.first().map(String::as_str) {
+            Some("checkpoints") if words.len() == 1 => Some(
+                victor_core::edit::checkpoints()?
+                    .into_iter()
+                    .map(|n| format!("{n}\n"))
+                    .collect(),
+            ),
             Some("search") => Some(victor_core::plan::search(&words[1..].join(" "))?),
             Some("status" | "diff") => Some(victor_core::review::local(&words)?),
             Some("sessions") if words.len() == 1 => Some(
@@ -146,6 +155,44 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|_| "11434".into())
             .parse()?,
     );
+    if !literal && !pipe && matches!(words.first().map(String::as_str), Some("edit" | "undo")) {
+        use victor_core::edit::Change;
+        let apply = words.get(1).is_some_and(|s| s == "--apply");
+        let args = &words[1 + usize::from(apply)..];
+        if apply && !io::stdin().is_terminal() {
+            return Err("Applying changes requires a terminal.".into());
+        }
+        let change = match (words[0].as_str(), args) {
+            ("edit", [path, task @ ..]) if !task.is_empty() => {
+                let (mut change, prompt) = Change::prepare(path, &task.join(" "))?;
+                let answer = client.session(model.as_deref())?.ask(&prompt)?;
+                change.propose(&answer)?;
+                change
+            }
+            ("undo", [id]) => Change::undo(id)?,
+            _ => return Err("Use edit [--apply] FILE TASK or undo [--apply] ID.".into()),
+        };
+        let diff = change.preview();
+        if !apply {
+            write!(io::stdout(), "{diff}")?;
+            return Ok(());
+        }
+        let mut err = io::stderr().lock();
+        if !err.is_terminal() {
+            return Err("Review requires a visible terminal on stderr.".into());
+        }
+        write!(err, "{diff}Type APPLY to write this change: ")?;
+        err.flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if answer.trim() == "APPLY" {
+            let id = change.apply()?;
+            writeln!(err, "Applied. Undo with vl undo --apply {id}")?;
+        } else {
+            writeln!(err, "Cancelled. No changes written.")?;
+        }
+        return Ok(());
+    }
     if !literal && !pipe && words == ["models", "list"] {
         let models = client.models()?;
         if models.is_empty() {
