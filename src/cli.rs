@@ -63,7 +63,7 @@ Use victor or vl for any command.
   victor models list
   victor tasks [--history]
   victor diagnose < build.log
-  victor fix [--file PATH] [--build] [--attempts 1..3] [--system SYSTEM] [--timeout SECONDS] [--run] [--record]
+  victor fix [--file PATH ...] [--build] [--attempts 1..3] [--system SYSTEM] [--timeout SECONDS] [--run] [--record]
   victor build | test [--system cargo|gradle|python] [--run] [--timeout SECONDS] [--record]
   victor create [--apply] [--parents] FILE TASK
   victor create [--apply] [--parents] --stdin FILE
@@ -95,7 +95,7 @@ fn project_task(
     use victor_core::tasks;
     let fix = words[0] == "fix";
     let mut action = if fix { "test" } else { words[0].as_str() };
-    let mut file = None;
+    let mut files = Vec::new();
     let mut attempts = 1u8;
     if action == "tasks" {
         if words.len() == 1 {
@@ -125,7 +125,7 @@ fn project_task(
     let mut args = words[1..].iter().map(String::as_str);
     while let Some(arg) = args.next() {
         match arg {
-            "--file" if fix && file.is_none() => file = Some(args.next().ok_or("Missing path")?),
+            "--file" if fix => files.push(args.next().ok_or("Missing path")?.to_owned()),
             "--attempts" if fix => {
                 attempts = args.next().ok_or("Missing attempt count")?.parse()?
             }
@@ -161,9 +161,9 @@ fn project_task(
         if !(1..=3).contains(&attempts) {
             return Err("Select 1 to 3 repair attempts.".into());
         }
-        if let Some(path) = file {
-            victor_core::edit::Change::prepare(path, "Check repair eligibility")?;
-            summary.push_str(&format!("\nRepair target {path:?}"));
+        if !files.is_empty() {
+            victor_core::edit::Change::prepare_repair(&files, "Check repair eligibility")?;
+            summary.push_str(&format!("\nRepair targets {files:?}"));
         } else {
             summary.push_str("\nSelect repair target from reported source locations after failure");
         }
@@ -192,7 +192,7 @@ fn project_task(
     }
     if fix {
         return repair::Repair {
-            file,
+            files,
             attempts,
             model,
             task,
