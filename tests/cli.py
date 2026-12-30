@@ -608,6 +608,51 @@ class Cli(unittest.TestCase):
         wrapper.write_text("#!/bin/sh\n" + script + "\n")
         wrapper.chmod(0o700)
 
+    def test_diagnose_offline(self):
+        root = self.workspace()
+        for name in ["lib.rs", "app.py", "App.java", "secret.rs", "ignore.kt"]:
+            (root/name).touch()
+        (root/".gitignore").write_text("ignore.kt\n")
+        (root/"link.kt").symlink_to(root/"src/main.kt")
+        log = (f"error: invalid\n  --> lib.rs:12:4\n"
+               f'  File "{root}/app.py", line 7, in call\n'
+               f"e: file://{root}/src/main.kt:13:5 unexpected\n"
+               f"{root}/App.java:6: error\n"
+               "lib.rs:19:3\nsecret.rs:1\nignore.kt:1\nlink.kt:3\n"
+               "src/../lib.rs:2\n/outside/app.py:2\n")
+        result = self.cli("diagnose", cwd=root, input=log)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["lib.rs:12", "app.py:7", "src/main.kt:13", "App.java:6"])
+        self.assertNotEqual(self.cli("diagnose", cwd=root, input="x"*1048577).returncode, 0)
+        self.assertEqual(self.server.gets, 0)
+
+    def test_fix_detect_one(self):
+        root, state = self.workspace(), self.workspace()
+        self.gradle_fixture(root, 'grep -q start src/main.kt && exit 0\n'
+                                  'echo "e: src/main.kt: (1, 5): broken" >&2; exit 7')
+        self.assertIn("Preview only", self.cli("fix", cwd=root).stdout)
+        self.assertEqual(self.run_task(root, "fix", state=state,
+                                      answer=b"RUN\nSEND\nAPPLY"), 0)
+        self.assertIn("start()", (root/"src/main.kt").read_text())
+
+    def test_fix_choose_target(self):
+        root, state = self.workspace(), self.workspace()
+        (root/"other.kt").write_text("// unrelated\nfun main() = Unit")
+        self.gradle_fixture(root, 'grep -q start src/main.kt && exit 0\n'
+                                  'echo "other.kt:2:1"; echo "src/main.kt:1:1"; exit 7')
+        self.assertEqual(self.run_task(root, "fix", state=state, answer=b"RUN\n"), 7)
+        self.assertEqual(self.server.gets, 0)
+        self.assertEqual(self.run_task(root, "fix", state=state,
+                                      answer=b"RUN\n2\nSEND\nAPPLY"), 0)
+        self.assertNotIn("unrelated", self.server.calls[0]["messages"][0]["content"])
+        self.assertIn("main()", (root/"other.kt").read_text())
+
+    def test_fix_unmatched_stops(self):
+        root = self.workspace()
+        self.gradle_fixture(root, 'echo "../outside.rs:5:2"; exit 7')
+        self.assertEqual(self.run_task(root, "fix"), 7)
+        self.assertEqual(self.server.gets, 0)
+
     def test_fix_real_python(self):
         root, state = self.workspace(), self.workspace()
         (root / "pyproject.toml").touch()

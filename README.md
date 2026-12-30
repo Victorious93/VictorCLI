@@ -122,11 +122,14 @@ private .run filenames beside saved sessions. History shows the last 30 entries.
 
 ## Repair a failing build or test
 
-Run from a trusted project root. Choose one existing file yourself. The first
-command previews the task without running it or contacting Ollama.
+Run from a trusted project root. Without `--file`, VictorCLI looks for source
+locations in the failed task's output. The first command previews the task
+without running it or contacting Ollama.
 
 ```bash
-vl fix --file src/lib.rs
+vl fix
+vl fix --run
+vl fix --build --run
 vl fix --file src/lib.rs --run --attempts 2
 victor fix --build --system gradle --file app/src/main/java/example/Main.kt --run
 ```
@@ -134,6 +137,9 @@ victor fix --build --system gradle --file app/src/main/java/example/Main.kt --ru
 1. Type **RUN** to execute the selected test task (or build with `--build`).
    If it succeeds, the command ends without contacting Ollama.
 2. On failure, inspect the escaped tail of combined output (up to 3,000 bytes).
+   If several workspace files match, select a number or press Enter to cancel.
+   If none match, retry with `--file PATH`. Check the selected path carefully.
+   A file mentioned by the compiler or test runner may only be a caller.
    Type **SEND** only if that text and the complete target file are safe to
    share with your Ollama server. Logs can include credentials. Each retry
    also includes excerpts from prior failed proposals.
@@ -149,6 +155,22 @@ stops the loop. The per-run timeout and optional metadata recording work as
 described above. The runner executes project code with your account's access.
 Checkpoints cannot undo other effects of running that code. A zero exit status
 only establishes that the selected command returned success.
+
+### Inspect saved diagnostics offline
+
+```bash
+vl diagnose < build.log
+```
+
+This reads at most 1 MiB of UTF-8 log input and lists the first reported line
+for each matching workspace path. It does not run tasks or call Ollama.
+Supported formats include Rust compiler arrows, Python traceback frames,
+and common Kotlin and Java path/line diagnostics. Match paths are checked
+against the first 20,000 entries of the filtered workspace scan. Paths outside
+the workspace, ignored paths and symlinks are excluded. A match identifies
+a reported location, not a verified cause or permission to edit. Automatic
+repair uses the same matching logic on the final 3,000 bytes and keeps the
+selected file fixed throughout retries. Use `vl -- diagnose` for a chat prompt.
 
 ## Navigate locally
 

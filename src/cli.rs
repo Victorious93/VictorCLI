@@ -62,7 +62,8 @@ const HELP: &str = "VictorCLI by Victorious
 Use victor or vl for any command.
   victor models list
   victor tasks [--history]
-  victor fix --file PATH [--build] [--attempts 1..3] [--system SYSTEM] [--timeout SECONDS] [--run] [--record]
+  victor diagnose < build.log
+  victor fix [--file PATH] [--build] [--attempts 1..3] [--system SYSTEM] [--timeout SECONDS] [--run] [--record]
   victor build | test [--system cargo|gradle|python] [--run] [--timeout SECONDS] [--record]
   victor edit [--apply] FILE TASK
   victor edit [--apply] --files FILE FILE ... -- TASK
@@ -158,11 +159,13 @@ fn project_task(
         if !(1..=3).contains(&attempts) {
             return Err("Select 1 to 3 repair attempts.".into());
         }
-        let path = file.ok_or("Use fix --file PATH.")?;
-        victor_core::edit::Change::prepare(path, "Check repair eligibility")?;
-        summary.push_str(&format!(
-            "\nRepair target {path:?} · proposal limit {attempts}"
-        ));
+        if let Some(path) = file {
+            victor_core::edit::Change::prepare(path, "Check repair eligibility")?;
+            summary.push_str(&format!("\nRepair target {path:?}"));
+        } else {
+            summary.push_str("\nSelect repair target from reported source locations after failure");
+        }
+        summary.push_str(&format!(" · proposal limit {attempts}"));
     }
     if !execute {
         writeln!(
@@ -185,7 +188,7 @@ fn project_task(
         eprintln!("Cancelled. No task started.");
         return Ok(ExitCode::SUCCESS);
     }
-    if let Some(file) = file {
+    if fix {
         return repair::Repair {
             file,
             attempts,
@@ -239,6 +242,24 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
     }
     let words: Vec<_> = args.collect();
+    if !literal && !pipe && words == ["diagnose"] {
+        if io::stdin().is_terminal() {
+            return Err("Pipe a log to vl diagnose.".into());
+        }
+        let mut bytes = Vec::new();
+        io::stdin().take(1048577).read_to_end(&mut bytes)?;
+        if bytes.len() > 1048576 {
+            return Err("Log exceeds 1 MiB. Pipe a smaller excerpt.".into());
+        }
+        let locations = victor_core::diagnostics::locate(&String::from_utf8_lossy(&bytes))?;
+        if locations.is_empty() {
+            return Err("No eligible source location found.".into());
+        }
+        for loc in locations {
+            writeln!(io::stdout(), "{}:{}", loc.path, loc.line)?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     if !literal
         && !pipe
         && matches!(

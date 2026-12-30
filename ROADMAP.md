@@ -51,6 +51,7 @@
 - [x] 0.8 · Detect Cargo, Gradle wrapper and Python tasks. Require explicit terminal approval for execution.
 - [x] 0.8 · Add process-group cancellation, timeouts and optional local result metadata.
 - [x] 0.9 · Capture limited diagnostics, approve single-file repair proposals, rerun and roll back failed attempts.
+- [x] 0.9 · Locate candidate files in failure logs, offer a choice for ambiguous results and support offline diagnosis.
 - [ ] Isolate execution and extend verification to multiple tasks.
 - Integrate GitHub pull requests with CI checks before merge.
 
